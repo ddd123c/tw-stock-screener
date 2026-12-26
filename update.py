@@ -554,6 +554,13 @@ def main():
         generated=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M"),
         stocks=stocks), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     log(f"完成:{OUT}({len(stocks)} 檔)")
+    log(f"法人資料至 {inst_date},融資至 {margin_date};有法人 {sum('x_s' in c for c in chip.values())} 檔,有融資 {sum('m5' in c for c in chip.values())} 檔")
+    log("核對用(代號 名稱 收盤 今日% 偏離200MA% 外資/投信/自營/合計連續天數 5日張數):")
+    for c in live[:8]:
+        k, r = chip[c], rows[c]
+        t = tech(cache[c]) or {}
+        log(f"  {c} {r['name']} {r['close']} {pct(r['close'], r['close'] - (r['change'] or 0))} {t.get('bias')} "
+            f"{[k.get(w + '_s') for w in 'ftdx']} {[k.get(w + '5') for w in 'ftdx']}")
 
 
 if __name__ == "__main__":
