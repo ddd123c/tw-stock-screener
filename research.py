@@ -1,0 +1,461 @@
+"""多因子研究與回測。資料分批抓取、可中斷續傳;結果寫到 site/data/research.json(只有統計結果,沒有原始資料)。
+
+避免偷看未來的做法
+  因子只用當天收盤(含晚上公布的法人)就知道的資料,隔天開盤才買賣
+  月營收從次月 11 日起才使用(法定公布期限是 10 日)
+  前 60% 時間用來挑因子,後 40% 只用來驗收
+"""
+import datetime as dt
+import json
+import os
+import sys
+import time
+
+import numpy as np
+
+import update as u
+
+R = u.ROOT / "cache_research"
+OUT = u.ROOT / "site" / "data" / "research.json"
+START = "2020-10-01"            # 約 1 年暖身 + 5 年測試
+DEADLINE = time.time() + 60 * float(os.environ.get("BUDGET_MIN", "285"))
+MIN_AMT = 2e7                   # 20 日均成交額門檻(以當時的資料判斷)
+BUY, SELL = 0.001425 + 0.001, 0.001425 + 0.003 + 0.001   # 手續費、證交稅,各加 0.1% 滑價
+SLOTS, HOLD = 20, 20
+
+
+class TimeUp(Exception):
+    pass
+
+
+# ---------- 抓資料 ----------
+def ask(dataset, code):
+    tpe = dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+    if time.time() > DEADLINE or (tpe.weekday() < 5 and tpe.hour >= 21):   # 晚上把額度讓給每日更新
+        raise TimeUp
+    return u.finmind(dataset, code, START)
+
+
+def get_px(code):
+    rows = [r for r in ask("TaiwanStockPrice", code) if r["close"] > 0]
+    d = [r["date"] for r in rows]
+    raw = [float(r["close"]) for r in rows]
+    c, v = raw[:], [float(r["Trading_Volume"]) for r in rows]
+    if len(d) >= 60:
+        u.apply_events("TaiwanStockDividendResult", code, START, d, c, v)
+        if any(abs(b / a - 1) > 0.105 for a, b in zip(c[5:], c[6:])):
+            for ds in list(u.EVENTS)[1:]:
+                u.apply_events(ds, code, START, d, c, v)
+    o = [(float(r["open"]) or x) * y / x for r, x, y in zip(rows, raw, c)]
+    return dict(d=d, o=[round(x, 4) for x in o], c=[round(x, 4) for x in c], v=[round(x) for x in v],
+                a=[r["Trading_money"] for r in rows])
+
+
+def get_inst(code):
+    out = {}
+    for r in ask("TaiwanStockInstitutionalInvestorsBuySell", code):
+        k = u.WHO.get(r["name"])
+        if k:
+            out.setdefault(r["date"], [0, 0, 0])["ftd".index(k)] += r["buy"] - r["sell"]
+    return out
+
+
+def get_rev(code):
+    return [[r["revenue_year"], r["revenue_month"], r["revenue"]] for r in ask("TaiwanStockMonthRevenue", code)]
+
+
+def get_per(code):
+    return {r["date"]: [r["PER"], r["PBR"], r["dividend_yield"]] for r in ask("TaiwanStockPER", code)}
+
+
+STAGES = [("px", get_px, "TaiwanStockPrice"), ("inst", get_inst, "TaiwanStockInstitutionalInvestorsBuySell"),
+          ("rev", get_rev, "TaiwanStockMonthRevenue"), ("per", get_per, "TaiwanStockPER")]
+
+
+def load(kind, code):
+    f = R / kind / f"{code}.json"
+    return json.loads(f.read_text()) if f.exists() else None
+
+
+def store(kind, code, obj):
+    f = R / kind / f"{code}.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    t = f.with_suffix(".tmp")
+    t.write_text(json.dumps(obj, separators=(",", ":")))
+    t.replace(f)
+
+
+def universe():
+    f = R / "universe.json"
+    if f.exists():
+        return json.loads(f.read_text())
+    today, rows = u.load_market()
+    codes = sorted(rows, key=lambda c: -rows[c]["amount"])
+    gone = []
+    try:                                # 納入已下市股票,減少「只看倖存者」的偏差
+        gone = sorted({r["stock_id"] for r in u.finmind("TaiwanStockDelisting", None, START)
+                       if len(r["stock_id"]) == 4 and r["stock_id"].isdigit() and r["stock_id"][0] != "0" and r["stock_id"] not in rows})
+    except u.Refused as e:
+        u.log("下市名單無法使用,略過:", e)
+    out = dict(today=today, codes=codes + gone, delisted=len(gone))
+    R.mkdir(exist_ok=True)
+    f.write_text(json.dumps(out))
+    return out
+
+
+def fetch_all(uni):
+    """回傳 {資料種類: 還缺幾檔}。"""
+    left = {}
+    codes = uni["codes"]
+    timeup = False
+    for kind, get, ds in STAGES:
+        if kind != "px":
+            codes = [c for c in uni["codes"] if liquid(load("px", c))]
+        todo = [c for c in codes if not (R / kind / f"{c}.json").exists()]
+        if (R / f"no_{kind}").exists():
+            continue
+        if todo and not timeup:
+            u.log(f"{ds}:還要抓 {len(todo)} / {len(codes)} 檔")
+            try:
+                ask(ds, "2330")                       # 先確認能用
+            except u.Refused as e:
+                if kind == "px":
+                    raise
+                u.log("免費帳號不能用,略過這類因子:", e)
+                (R / f"no_{kind}").write_text("")
+                continue
+            except TimeUp:
+                timeup = True
+        if not timeup:
+            for i, c in enumerate(todo, 1):
+                try:
+                    store(kind, c, get(c))
+                except TimeUp:
+                    timeup = True
+                    break
+                except RuntimeError as e:
+                    u.log(f"  {c} 失敗,下次再試:{e}")
+                if i % 100 == 0:
+                    u.log(f"  {i}/{len(todo)}")
+        left[kind] = sum(not (R / kind / f"{c}.json").exists() for c in codes)
+        if kind == "px" and left["px"]:
+            break
+    return left
+
+
+def liquid(p):
+    if not p or len(p["d"]) < 120:
+        return False
+    a = np.convolve(p["a"], np.ones(20) / 20, "valid")
+    return bool((a >= MIN_AMT).any())
+
+
+# ---------- 計算 ----------
+def lag(x, n):
+    y = np.full_like(x, np.nan)
+    y[n:] = x[:-n]
+    return y
+
+
+def roll(x, n):
+    """n 日移動平均;期間內有缺值就是缺值。"""
+    bad = np.isnan(x)
+    s = np.cumsum(np.where(bad, 0, x), 0)
+    b = np.cumsum(bad, 0)
+    s[n:], b[n:] = s[n:] - s[:-n], b[n:] - b[:-n]
+    out = s / n
+    out[b > 0] = np.nan
+    out[:n - 1] = np.nan
+    return out
+
+
+def rmax(x, n):
+    out = np.full_like(x, np.nan)
+    for i in range(n - 1, len(x)):
+        w = x[i - n + 1:i + 1]
+        ok = ~np.isnan(w).any(0)
+        out[i, ok] = w[:, ok].max(0)
+    return out
+
+
+def rank_pct(row):
+    out = np.full(row.shape, np.nan)
+    ok = ~np.isnan(row)
+    n = ok.sum()
+    if n > 1:
+        _, inv, cnt = np.unique(row[ok], return_inverse=True, return_counts=True)
+        out[ok] = ((np.cumsum(cnt) - (cnt + 1) / 2)[inv]) / (n - 1)
+    return out
+
+
+def build(codes, get=load):
+    px = {c: p for c in codes if (p := get("px", c)) and liquid(p)}
+    count = {}
+    for p in px.values():
+        for d in p["d"]:
+            count[d] = count.get(d, 0) + 1
+    dates = sorted(d for d, n in count.items() if n >= 0.2 * max(count.values()))
+    ix = {d: i for i, d in enumerate(dates)}
+    T, good, bad = len(dates), [], 0
+    M = {k: [] for k in "ocva"}
+    for c, p in px.items():
+        keep = [j for j, d in enumerate(p["d"]) if d in ix]
+        t = np.array([ix[p["d"][j]] for j in keep])
+        col = {k: np.full(T, np.nan) for k in "ocva"}
+        for k in "ocva":
+            col[k][t] = np.array(p[k], float)[keep]
+        r = np.array(p["c"], float)[keep]
+        if (np.abs(r[6:] / r[5:-1] - 1) > 0.25).any():      # 還原後仍有不合理跳動,資料不可靠
+            bad += 1
+            continue
+        a, b = t[0], t[-1]                                   # 暫停交易期間沿用前一收盤
+        for i in range(a + 1, b + 1):
+            if np.isnan(col["c"][i]):
+                col["c"][i] = col["o"][i] = col["c"][i - 1]
+                col["v"][i] = col["a"][i] = 0
+        good.append(c)
+        for k in "ocva":
+            M[k].append(col[k])
+    O, C, V, A = (np.array(M[k]).T for k in "ocva")
+    X = dict(dates=dates, codes=good, O=O, C=C, V=V, A=A, bad=bad)
+
+    def daily(kind, j):
+        out = np.full(C.shape, np.nan)
+        for n, c in enumerate(good):
+            z = get(kind, c)
+            if z:
+                out[:, n] = np.where(np.isnan(C[:, n]), np.nan, 0) if kind == "inst" else np.nan
+                for d, v in z.items():
+                    if d in ix:
+                        out[ix[d], n] = v[j]
+        return out
+    if any(get("inst", c) for c in good):
+        X.update(F=daily("inst", 0), T=daily("inst", 1), D=daily("inst", 2))
+    if any(get("per", c) for c in good):
+        X.update(PER=daily("per", 0), PBR=daily("per", 1), YLD=daily("per", 2))
+    yoy, high = np.full(C.shape, np.nan), np.full(C.shape, np.nan)
+    for n, c in enumerate(good):
+        z = get("rev", c)
+        if not z:
+            continue
+        m = {(y, k): v for y, k, v in z}
+        for (y, k), v in sorted(m.items()):
+            base = m.get((y - 1, k))
+            if base and base > 0:
+                ny, nk = (y, k + 1) if k < 12 else (y + 1, 1)
+                i = np.searchsorted(dates, f"{ny}-{nk:02d}-11")
+                yoy[i:i + 45, n] = v / base - 1              # 超過約兩個月沒更新就不用
+                past = [m.get(((y * 12 + k - 1 - b) // 12, (y * 12 + k - 1 - b) % 12 + 1)) for b in range(1, 13)]
+                if None not in past and max(past) > 0:
+                    high[i:i + 45, n] = v / max(past) - 1    # 大於 0 = 創一年新高
+    if not np.isnan(yoy).all():
+        X["YOY"] = np.where(np.isnan(C), np.nan, yoy)
+        X["RHI"] = np.where(np.isnan(C), np.nan, high)
+    X["ok"] = (np.nan_to_num(roll(A, 20)) >= MIN_AMT) & (V > 0) & ~np.isnan(lag(C, 60))
+    return X
+
+
+def streak(x):
+    out = np.zeros_like(x)
+    for i in range(len(x)):
+        out[i] = np.where(x[i] > 0, (out[i - 1] if i else 0) + 1, 0)
+    return out
+
+
+def factors(X):
+    C, V, A = X["C"], X["V"], X["A"]
+    ret = C / lag(C, 1) - 1
+    m = {n: roll(C, n) for n in (20, 60, 200)}
+    hi = rmax(C, 240)
+    v20 = roll(V, 20)
+    with np.errstate(all="ignore"):
+        F = {
+            "近 5 日漲跌": ("價格", C / lag(C, 5) - 1),
+            "近 20 日漲跌": ("價格", C / lag(C, 20) - 1),
+            "近 60 日漲跌": ("價格", C / lag(C, 60) - 1),
+            "半年動能(略過近月)": ("價格", lag(C, 20) / lag(C, 120) - 1),
+            "動能 ÷ 波動": ("價格", (lag(C, 20) / lag(C, 120) - 1) / np.sqrt(np.maximum(roll(ret ** 2, 60) - roll(ret, 60) ** 2, 1e-8))),
+            "接近一年新高": ("價格", C / hi),
+            "偏離 20MA": ("價格", C / m[20] - 1),
+            "偏離 60MA": ("價格", C / m[60] - 1),
+            "偏離 200MA": ("價格", C / m[200] - 1),
+            "20 日波動": ("風險", np.sqrt(np.maximum(roll(ret ** 2, 20) - roll(ret, 20) ** 2, 0))),
+            "20 日最大單日漲幅": ("風險", rmax(ret, 20)),
+            "量能倍數(5 日/前 20 日)": ("量能", roll(V, 5) / lag(v20, 5)),
+            "成交額大小": ("量能", roll(A, 20)),
+        }
+        if "F" in X:
+            for k, n in (("F", "外資"), ("T", "投信"), ("D", "自營商")):
+                for w in (5, 20):
+                    F[f"{n} {w} 日買超占量"] = ("籌碼", roll(X[k], w) / roll(V, w))
+            F["外資連買天數"] = ("籌碼", streak(X["F"]))
+            F["投信連買天數"] = ("籌碼", streak(X["T"]))
+        if "YOY" in X:
+            F["月營收年增率"] = ("基本面", X["YOY"])
+            F["月營收相對一年高點"] = ("基本面", X["RHI"])
+        if "PER" in X:
+            F["本益比(獲利公司)"] = ("基本面", np.where(X["PER"] > 0, X["PER"], np.nan))
+            F["股價淨值比"] = ("基本面", np.where(X["PBR"] > 0, X["PBR"], np.nan))
+            F["殖利率"] = ("基本面", X["YLD"])
+    return {k: (g, np.where(np.isfinite(x) & X["ok"], x, np.nan)) for k, (g, x) in F.items()}
+
+
+def ic_series(f, X, h, days):
+    out = []
+    O = X["O"]
+    for t in days:
+        fwd = O[t + 1 + h] / O[t + 1] - 1
+        ok = ~np.isnan(f[t]) & ~np.isnan(fwd)
+        if ok.sum() < 50:
+            out.append((np.nan, np.nan))
+            continue
+        a, b = rank_pct(f[t][ok]), rank_pct(fwd[ok])
+        ic = np.corrcoef(a, b)[0, 1] if a.std() > 0 and b.std() > 0 else np.nan
+        out.append((ic, fwd[ok][a >= .8].mean() - fwd[ok].mean() if (a >= .8).any() else np.nan))
+    return np.array(out).reshape(-1, 2)
+
+
+def tstat(x):
+    x = x[~np.isnan(x)]
+    return float(x.mean() / (x.std(ddof=1) / len(x) ** .5)) if len(x) > 5 and x.std() > 0 else None
+
+
+def simulate(score, X, t0, t1, every=1):
+    """score[t] 是第 t 天收盤後的分數(NaN = 不買),第 t+1 天開盤買進,持有 HOLD 個交易日後開盤賣出。"""
+    O, C, V = X["O"], X["C"], X["V"]
+    lastC = C.copy()
+    for i in range(1, len(C)):
+        lastC[i] = np.where(np.isnan(C[i]), lastC[i - 1], C[i])
+    cash, pos, eq, trades = 1.0, {}, [], []
+    for t in range(t0 + 1, t1):
+        for n in [n for n, p in pos.items() if t >= p[1]]:
+            alive = not np.isnan(C[t, n])
+            if alive and (V[t, n] == 0 or O[t, n] <= C[t - 1, n] * .905):   # 停牌或開盤跌停,賣不掉就延後
+                continue
+            sh, _, cost = pos.pop(n)
+            got = sh * (O[t, n] if alive else lastC[t, n]) * (1 - SELL)
+            cash += got
+            trades.append(got / cost - 1)
+        if (t - t0 - 1) % every == 0 and len(pos) < SLOTS:
+            s = score[t - 1]
+            value = cash + sum(p[0] * lastC[t - 1, n] for n, p in pos.items())
+            for n in np.argsort(-np.where(np.isnan(s), -np.inf, s), kind="stable"):
+                if np.isnan(s[n]) or len(pos) >= SLOTS or cash < value / SLOTS * .2:
+                    break
+                if n in pos or np.isnan(O[t, n]) or V[t, n] == 0 or O[t, n] >= C[t - 1, n] * 1.095:   # 開盤漲停買不到
+                    continue
+                amt = min(cash, value / SLOTS)
+                pos[n] = (amt * (1 - BUY) / O[t, n], t + HOLD, amt)
+                cash -= amt
+        eq.append(cash + sum(p[0] * lastC[t, n] for n, p in pos.items()))
+    return np.array(eq), trades
+
+
+def perf(eq):
+    if len(eq) < 20:
+        return None
+    r = np.diff(eq, prepend=1.0) / np.concatenate([[1.0], eq[:-1]])
+    peak = np.maximum.accumulate(np.concatenate([[1.0], eq]))[1:]
+    return dict(cagr=round((eq[-1] ** (245 / len(eq)) - 1) * 100, 1), mdd=round((eq / peak - 1).min() * 100, 1),
+                sharpe=round(float(r.mean() / r.std() * 245 ** .5), 2) if r.std() > 0 else 0)
+
+
+def analyse(X, uni, left):
+    T, dates = len(X["dates"]), X["dates"]
+    F = factors(X)
+    t0 = 240
+    split = t0 + int((T - t0) * .6)
+    table, composite, used = [], np.zeros(X["C"].shape), []
+    count = np.zeros(X["C"].shape)
+    d5, d20 = list(range(t0, T - 6, 5)), list(range(t0, T - 21, 20))
+    for name, (group, f) in F.items():
+        a5, a20 = ic_series(f, X, 5, d5), ic_series(f, X, 20, d20)
+        # 挑選期的報酬必須在分界日前就已實現
+        is20 = np.array([t + 21 <= split for t in d20])
+        oos = np.array([t >= split for t in d20])
+        ic_is, ic_oos = a20[is20, 0], a20[oos, 0]
+        t_is = tstat(ic_is)
+        years = {}
+        for t, v in zip(d20, a20[:, 0]):
+            if not np.isnan(v):
+                years.setdefault(dates[t][:4], []).append(v)
+        rnd = lambda v, n=3: None if v is None or np.isnan(v) else round(float(v), n)
+        mean = lambda x: np.nan if np.isnan(x).all() else np.nanmean(x)
+        picked = t_is is not None and abs(t_is) >= 2
+        table.append(dict(name=name, group=group, ic5=rnd(mean(a5[:, 0])), t5=rnd(tstat(a5[:, 0]), 1), ic20=rnd(mean(a20[:, 0])),
+                          t20=rnd(tstat(a20[:, 0]), 1), is_ic=rnd(mean(ic_is)), oos_ic=rnd(mean(ic_oos)), picked=picked,
+                          top=rnd(mean(a20[:, 1]) * 100, 2), years={y: rnd(np.mean(v)) for y, v in years.items()}))
+        if picked:
+            used.append(name)
+            p = np.array([rank_pct(row) for row in f])
+            ok = ~np.isnan(p)
+            composite[ok] += (p if t_is > 0 else 1 - p)[ok]
+            count[ok] += 1
+    C, V, ok = X["C"], X["V"], X["ok"]
+    m200, m60 = roll(C, 200), roll(C, 60)
+    vr = V / lag(roll(V, 20), 1)
+    pick = lambda cond, s: np.where(cond & ok & np.isfinite(s), s, np.nan)
+    with np.errstate(all="ignore"):
+        below = lag(roll((C <= m200).astype(float), 20), 1) >= .75
+        brk = (C > m200) & (lag(C, 1) <= lag(m200, 1)) & below & (vr >= 1.5)
+        prev_hi = lag(rmax(C, 240), 1)
+        S = [("200MA 突破 + 爆量", pick(brk, vr), 1), ("創一年新高 + 爆量", pick((C > prev_hi) & (vr >= 1.5), vr), 1),
+             ("半年動能前 20 名", F["半年動能(略過近月)"][1], HOLD)]
+        if "F" in X:
+            t5 = roll(X["T"], 5) / roll(V, 5)
+            S += [("200MA 突破 + 爆量 + 投信買超", pick(brk & (t5 > 0), vr), 1),
+                  ("投信連買 3 天 + 站上 60MA", pick((streak(X["T"]) >= 3) & (C > m60), t5), 1)]
+        if "YOY" in X:
+            S.append(("營收年增 20% 以上 + 接近一年新高", pick((X["YOY"] >= .2) & (C >= .9 * rmax(C, 240)), X["YOY"]), HOLD))
+            S.append(("月營收創一年新高", pick(X["RHI"] > 0, X["RHI"]), HOLD))
+        if used:
+            S.append(("多因子綜合", np.where(ok & (count >= max(1, len(used) * .6)), composite / np.maximum(count, 1), np.nan), HOLD))
+    # 比較基準:所有符合流動性條件的股票,每天等權重,不計成本
+    r = C[1:] / C[:-1] - 1
+    ret = np.array([np.nanmean(np.where(ok[i], r[i], np.nan)) if ok[i].any() else 0 for i in range(len(r))])
+    bench = np.cumprod(1 + np.nan_to_num(ret[t0:T - 1]))
+    step = max(1, (T - t0) // 150)
+    curve = lambda e: [round(float(x), 4) for x in e[::step]]
+    k = split - t0 - 1
+
+    def summary(name, eq, trades=None):
+        years, prev = {}, 1.0
+        for i, d in enumerate(dates[t0 + 1:T]):
+            years[d[:4]] = float(eq[i])
+        ys = {}
+        for y, e in years.items():
+            ys[y] = round((e / prev - 1) * 100, 1)
+            prev = e
+        return dict(name=name, all=perf(eq), test=perf(eq[k:] / eq[k - 1]), years=ys, curve=curve(eq),
+                    n=None if trades is None else len(trades),
+                    win=round(float(np.mean(np.array(trades) > 0)) * 100, 1) if trades else None,
+                    avg=round(float(np.mean(trades)) * 100, 2) if trades else None)
+    strategies = [summary("比較基準:全部股票平均", bench)]
+    for name, score, every in S:
+        strategies.append(summary(name, *simulate(score, X, t0, T, every)))
+    return dict(date=dates[-1], start=dates[t0], split=dates[split], stocks=len(X["codes"]), delisted=uni.get("delisted", 0), dropped=X["bad"],
+                left=left, used=used, factors=table, strategies=strategies, days=dates[t0 + 1:T][::step],
+                generated=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M"))
+
+
+def main():
+    uni = universe()
+    left = fetch_all(uni)
+    u.log("還缺:", left)
+    if not left.get("px"):
+        out = analyse(build(uni["codes"]), uni, left)
+        OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        for f in out["factors"]:
+            u.log(f"{f['name']:<16} IC20 {f['ic20']} t {f['t20']} 驗收 {f['oos_ic']}")
+        for s in out["strategies"]:
+            u.log(s["name"], s["all"], "驗收", s["test"], s["n"])
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"more={'yes' if any(left.values()) else 'no'}\n")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except u.Refused as e:
+        sys.exit(f"已停止:{e}")

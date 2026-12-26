@@ -1,0 +1,51 @@
+"""用合成資料驗證:不偷看未來、成本計算、能找出真的有效的因子、不會把雜訊當有效。"""
+import datetime as dt, sys
+from pathlib import Path
+import numpy as np
+sys.path.insert(0, str(Path(__file__).parent.parent))
+import research as q
+
+rng = np.random.default_rng(0)
+N, T = 150, 1000
+days, d = [], dt.date(2021, 1, 4)
+while len(days) < T:
+    if d.weekday() < 5: days.append(d.isoformat())
+    d += dt.timedelta(days=1)
+hidden = np.repeat(rng.normal(0, 1, (T // 20 + 1, N)), 20, 0)[:T]       # 投信買超 → 之後上漲
+r = rng.normal(0, .015, (T, N)); r[1:] += .002 * hidden[:-1]
+c = 50 * np.cumprod(1 + np.clip(r, -.09, .09), 0)
+o = np.vstack([c[:1], c[:-1]]) * (1 + rng.normal(0, .001, (T, N)))
+DB = {"px": {}, "inst": {}, "rev": {}, "per": {}}
+for n in range(N):
+    k = str(1000 + n); e = T if n else 700                               # 第一檔中途下市
+    DB["px"][k] = dict(d=days[:e], o=list(o[:e, n]), c=list(c[:e, n]), v=[1e6] * e, a=list(c[:e, n] * 1e6))
+    DB["inst"][k] = {days[t]: [float(rng.normal(0, 1e5)), float(hidden[t, n] * 1e5), 0] for t in range(e)}
+    DB["rev"][k] = [[y, m, 100 + 10 * (y - 2020)] for y in range(2020, 2025) for m in range(1, 13)]
+get = lambda kind, code: DB[kind].get(code)
+X = q.build(list(DB["px"]), get)
+assert X["C"].shape == (T, N) and X["bad"] == 0
+# 營收:2021 年 1 月營收在 2 月 11 日前不能用
+j = next(k for k, x in enumerate(X["dates"]) if x >= "2021-02-11"); assert np.isnan(X["YOY"][j - 1, 1]) and not np.isnan(X["YOY"][j, 1])
+
+# 不偷看未來:把 600 天之後的資料全部改掉,600 天(含)以前的因子必須完全相同
+A = q.factors(X); Y = {k: (v.copy() if isinstance(v, np.ndarray) else v) for k, v in X.items()}
+for k in ("O", "C", "V", "A", "F", "T", "D", "YOY", "RHI"): Y[k][601:] = Y[k][601:] * 1.7 + 1
+B = q.factors(Y)
+for k in A: assert np.array_equal(A[k][1][:601], B[k][1][:601], equal_nan=True), k
+
+# 成本:股價不動時,每筆剛好虧掉手續費、稅與滑價
+Z = dict(O=np.full((60, 30), 10.), C=np.full((60, 30), 10.), V=np.ones((60, 30)))
+eq, tr = q.simulate(np.ones((60, 30)), Z, 0, 60, 20)
+assert np.allclose(tr, (1 - q.BUY) * (1 - q.SELL) - 1) and len(tr) == 40
+# 進出場時點:第 1 天開盤買(10)、第 21 天開盤賣(12)
+Z["O"][21:] = 12.; Z["C"][21:] = 12.; s = np.full((60, 30), np.nan); s[0, 0] = 1
+eq, tr = q.simulate(s, Z, 0, 60, 1); assert np.isclose(tr[0], 1.2 * (1 - q.BUY) * (1 - q.SELL) - 1) and len(tr) == 1
+# 開盤漲停買不到
+Z["O"][1] = 11.; eq, tr = q.simulate(s, Z, 0, 60, 1); assert not tr and eq[-1] == 1
+
+out = q.analyse(X, {"delisted": 1}, {}); f = {x["name"]: x for x in out["factors"]}
+assert f["投信 20 日買超占量"]["t5"] > 5 or f["投信 5 日買超占量"]["t5"] > 5
+assert abs(f["外資 5 日買超占量"]["t5"]) < 3
+import json; json.dumps(out, allow_nan=False)
+assert len(out["strategies"]) >= 6 and all(len(x["curve"]) == len(out["days"]) for x in out["strategies"])
+print("研究程式全部通過", {x["name"]: x["all"]["cagr"] for x in out["strategies"]}, out["used"])

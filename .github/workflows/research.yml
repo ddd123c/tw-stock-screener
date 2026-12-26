@@ -1,0 +1,59 @@
+name: 多因子研究與回測
+
+on:
+  workflow_dispatch:
+    inputs:
+      round:
+        description: 第幾輪(自動續跑用,不用改)
+        default: "1"
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: research
+  cancel-in-progress: false
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install "numpy>=2,<3"
+      - uses: actions/cache/restore@v5
+        with:
+          path: cache_research
+          key: research-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: research-
+      - id: run
+        run: python research.py
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: cache_research
+          key: research-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: 儲存統計結果並更新網頁
+        run: |
+          git add -f site/data/research.json 2>/dev/null || exit 0
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "更新研究結果"
+          git pull --rebase origin main
+          git push
+          gh workflow run update.yml --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: 還沒抓完就自動續跑(最多 8 輪)
+        if: steps.run.outputs.more == 'yes' && fromJSON(inputs.round) < 8
+        run: gh workflow run research.yml --ref main -f round=$((ROUND + 1))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUND: ${{ inputs.round }}
