@@ -40,16 +40,27 @@ function icRows(){return[['r5','近 5 日漲跌'],['r20','近 20 日漲跌'],['b
 function plot(){const{x,y,ind,trim}=fs;document.querySelectorAll('[data-p]').forEach(b=>b.setAttribute('aria-pressed',PRE[b.dataset.p][1]==x&&PRE[b.dataset.p][2]==y));
  let S=M.S.filter(s=>s[x]!=null&&s[y]!=null&&(!ind||s.industry==ind));const all=S.length;
  if(trim&&S.length>=50){const a=[x,y].map(k=>[quant(S.map(s=>s[k]),.005),quant(S.map(s=>s[k]),.995)]);S=S.filter(s=>s[x]>=a[0][0]&&s[x]<=a[0][1]&&s[y]>=a[1][0]&&s[y]<=a[1][1])}
- $('fh').textContent=`${F[x]} × ${F[y]}`;const chip=['f5p','t5p','m5'].includes(x);
+ $('fh').textContent=`${F[x]} × ${F[y]}`;const chip=x=='m5';
  if(S.length<10||x==y){$('fn').textContent=x==y?'橫軸和縱軸是同一個數值,請換一個。':'樣本不到 10 檔,無法計算。';$('fs').innerHTML='';$('fp').innerHTML='';redraw=null;return}
  const ma=Math.max(...S.map(s=>s.amount)),P=S.map(s=>({x:s[x],y:s[y],r:2.5+6*Math.sqrt(s.amount/ma),c:s[y]>0?'--up':s[y]<0?'--down':'--sub',t:`${s.name} ${s.code}  橫 ${s[x]}  縱 ${s[y]}`})),l=ols(P),r=l.r,A=Math.abs(r),t=r*Math.sqrt((l.n-2)/(1-r*r));
  if(!isFinite(r)){$('fn').textContent='這組數值沒有變化,無法計算。';$('fs').innerHTML='';$('fp').innerHTML='';redraw=null;return}
  const word=A<.1?'幾乎沒有線性關係':(A<.3?'線性關係很弱':A<.5?'有中等的線性關係':'線性關係明顯')+(r>0?',橫軸越高、縱軸傾向越高':',橫軸越高、縱軸傾向越低');
  const over=({r5:['r5','pre5','bias','r20'],r20:['r20','r5','pre5','bias','lag_r5'],bias:['r5','r20','pre5','lag_bias','lag_r20','lag_r5'],vr:[],chg:['r5','r20','bias']}[y]||[]).includes(x);
- $('fn').textContent=word+(Math.abs(t)<2?';以這個樣本數來看,可能只是巧合。':'。')+(over?' 注意:這兩個數值用到重疊的股價,本來就會相關。':'')+(x.startsWith('lag_')&&y=='r5'?' 橫軸是 5 日前就知道的數值,縱軸是之後的漲跌。這只是最近一期,請搭配下方各期結果。':over?'':' 同期的關係不代表能預測之後的漲跌。')+(chip?' 籌碼只涵蓋 200MA 選股的候選股,不是全市場。':'');
+ $('fn').textContent=word+(Math.abs(t)<2?';以這個樣本數來看,可能只是巧合。':'。')+(over?' 注意:這兩個數值用到重疊的股價,本來就會相關。':'')+(x.startsWith('lag_')&&y=='r5'?' 橫軸是 5 日前就知道的數值,縱軸是之後的漲跌。這只是最近一期,請搭配下方各期結果。':over?'':' 同期的關係不代表能預測之後的漲跌。')+(chip?' 融資只涵蓋 200MA 選股的候選股,不是全市場。':'');
  $('fs').innerHTML=[['相關係數 r',sg(r,2),cls(r)],['解釋力 R²',(r*r*100).toFixed(1)+'%',''],['斜率',sg(l.b,3),''],['樣本',`${l.n} 檔`+(all>l.n?` / ${all}`:''),'']].map(([a,b,c])=>`<div>${a}<b class="${c}">${b}</b></div>`).join('');
  scatter($('fp'),P,{xt:F[x],yt:F[y],zero:1,line:l,label:`${F[x]}與${F[y]}散布圖,相關係數 ${r.toFixed(2)}`})}
 const inds=()=>[...new Set(M.S.map(s=>s.industry))].sort().map(i=>[i,i]);
+// ---- 法人連買 ----
+const IW={x:'三大法人合計',f:'外資',t:'投信',d:'自營商'},is={w:'t',n:3,p:5,o:'s',ind:'',ma:false};
+function inst(){const E=V('inst'),A=M.S.filter(s=>s.x_s!=null);
+ if(!A.length){E.innerHTML='<div class="card"><p>目前還沒有法人資料,請等下一次更新完成。</p></div>';return}
+ E.innerHTML=`<div class="ctl">${Object.entries(IW).map(([k,t])=>`<button class="pill" data-i="${k}">${t}</button>`).join('')}</div><div class="ctl"><label>連買至少<select id="in">${opts([1,2,3,5,7,10].map(n=>[n,n+' 天']),is.n)}</select></label><label>累計期間<select id="ip">${opts([5,10,20].map(n=>[n,'近 '+n+' 日']),is.p)}</select></label><label>排序<select id="io">${opts([['s','連買天數'],['v','累計張數'],['a','累計金額(估)']],is.o)}</select></label><label>產業<select id="ii">${opts([['','全部'],...inds()],is.ind)}</select></label><label class="ck"><input type="checkbox" id="im"${is.ma?' checked':''}>站上 200MA</label></div>
+ <div class="card"><h2 id="ih"></h2><p>法人資料至 ${M.inst_date||'—'}・涵蓋 ${A.length} 檔・單位:張。正數是連買或買超,負數是連賣或賣超;連續天數最多算 40 天。</p><div class="tw" style="max-height:640px;overflow:auto"><table><thead><tr><th rowspan="2">股票</th><th rowspan="2">收盤</th><th rowspan="2">今日</th><th colspan="4" style="text-align:center">連續天數</th><th colspan="4" style="text-align:center" id="ic"></th><th rowspan="2">偏離 200MA</th></tr><tr>${['f','t','d','x','f','t','d','x'].map(k=>`<th style="text-align:right">${k=='x'?'合計':IW[k]}</th>`).join('')}</tr></thead><tbody id="ib"></tbody></table></div></div>`;
+ const go=()=>{const k=is.w,c=k+is.p;E.querySelectorAll('[data-i]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.i==k));$('ic').textContent=`近 ${is.p} 日累計(張)`;
+  const val={s:s=>[s[k+'_s'],s[c]],v:s=>[s[c],s[k+'_s']],a:s=>[s[c]*s.close,s[k+'_s']]}[is.o],L=A.filter(s=>s[k+'_s']>=is.n&&(!is.ind||s.industry==is.ind)&&(!is.ma||s.bias>0)).sort((a,b)=>{const x=val(a),y=val(b);return y[0]-x[0]||y[1]-x[1]});
+  $('ih').textContent=`${IW[k]}連買 ${is.n} 天以上・${L.length} 檔`;const n=(v,b)=>`<td class="${cls(v)}"${b?' style="font-weight:700"':''}>${v==null?'—':v.toLocaleString()}</td>`;
+  $('ib').innerHTML=L.slice(0,300).map(s=>`<tr><td><b>${esc(s.name)}</b> ${s.code}<br><small style="color:var(--sub)">${s.market}・${esc(s.industry)}</small></td><td>${s.close.toLocaleString()}</td><td class="${cls(s.chg)}">${p2(s.chg)}</td>${['f','t','d','x'].map(q=>n(s[q+'_s'],q==k)).join('')}${['f','t','d','x'].map(q=>n(s[q+is.p],q==k)).join('')}<td class="${cls(s.bias)}">${p2(s.bias)}</td></tr>`).join('')||'<tr><td colspan="12">沒有符合的股票,可以把連買天數調低。</td></tr>'};
+ E.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{is.w=b.dataset.i;go()});for(const[i,k,f]of[['in','n',1],['ip','p',1],['io','o'],['ii','ind']])$(i).onchange=e=>{is[k]=f?+e.target.value:e.target.value;go()};$('im').onchange=e=>{is.ma=e.target.checked;go()};go()}
 // ---- 強勢排名 ----
 const ss={top:20,q:'both',ind:''};
 function strong(){const S=M.S.filter(s=>s.r5!=null&&s.r20!=null),n=S.length;for(const[k,o]of[['r5','w'],['r20','m']])[...S].sort((a,b)=>a[k]-b[k]).forEach((s,i)=>s[o]=n>1?i/(n-1)*100:0);
@@ -85,7 +96,7 @@ function heat(){const E=V('heat'),S=M.S.filter(s=>s.chg!=null&&s.amount>0&&s.mar
  const t=$('tree'),draw=()=>{t.innerHTML=L.length?squarify(L.slice(0,60),0,0,t.clientWidth,t.clientHeight).map(([d,x,y,w,h])=>{const f=Math.max(11,Math.min(24,Math.sqrt(w*h)/8,(w-14)/Math.max(4,d.n.length)));return`<button class="tile" data-k="${esc(d.k)}" title="${esc(d.n)} ${p2(d.p)},成交 ${yi(d.v)}" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;background:${tile(d.p)};font-size:${f}px">${w>42&&h>22?`<b>${esc(d.n)}</b>${h>f*2.5+10?`<span>${p2(d.p)}</span>`:''}`:''}</button>`}).join(''):'沒有資料';if(!hg)t.querySelectorAll('button').forEach(b=>b.onclick=()=>{hg=b.dataset.k;heat()})};draw();redraw=draw;
  E.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>{hm=b.dataset.h;hg='';heat()});if(hg)$('hb').onclick=()=>{hg='';heat()}}
 function live(){V('live').innerHTML=`<div class="card"><h2>盤中即時熱力圖</h2><p>即時行情用的是你自己的永豐金鑰,所以只在你的電腦上執行,不會放在這個公開網站。</p><p>1. 在電腦上點兩下 tw-heatmap 資料夾裡的 start.bat<br>2. 保持黑色視窗開著,再按下面的按鈕</p><p style="margin-top:14px"><a class="pill" style="display:inline-block;text-decoration:none" href="http://127.0.0.1:8765" target="_blank" rel="noopener">打開盤中熱力圖</a></p><p>手機上無法使用。盤後想看產業表現,請用「產業熱力圖」。</p></div>`}
-const R={strong,breadth,heat,factor,live};
+const R={inst,strong,breadth,heat,factor,live};
 function show(v){view=v;redraw=null;document.querySelectorAll('nav button').forEach(b=>b.dataset.v==v?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));for(const k of['screen',...Object.keys(R)])V(k).hidden=k!=v;
  if(v=='live')live();else if(v!='screen'){if(M)R[v]();else V(v).innerHTML=`<div class="card"><p>${done.err?'讀不到全市場資料,請等下一次更新完成。':'讀取中…'}</p></div>`}try{history.replaceState(0,'','#'+v)}catch{}}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.v));

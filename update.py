@@ -19,6 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent
 CACHE = ROOT / "cache" / "prices.json"
+CHIPS = ROOT / "cache" / "chips.json"
 OUT = ROOT / "site" / "data" / "screen.json"
 MARKET = ROOT / "site" / "data" / "market.json"
 
@@ -29,7 +30,8 @@ FINMIND = "https://api.finmindtrade.com/api/v4/data"
 MA = 200
 HISTORY_DAYS = 520          # 抓多少日曆天的歷史(約 340 個交易日)
 MIN_TODAY_AMOUNT = 10_000_000  # 當日成交金額低於此值且沒有快取的股票不抓,節省額度
-MAX_CANDIDATES = 220        # 最多替幾檔查籌碼(每檔 2 次請求)
+MAX_CANDIDATES = 300        # 選股頁最多幾檔(這些股票另外查融資)
+STREAK_MAX = 40             # 法人連買天數最多往回算幾天
 NEAR_PCT = -3.0             # 低於 200MA 幾 % 以內算「接近突破」
 MAX_ABOVE_DAYS = 20         # 站上 200MA 超過幾天就不再列為突破
 SPARK = 60
@@ -342,50 +344,82 @@ def tech(s):
     return r
 
 
-def fetch_chips(codes, today):
-    start = (dt.date.fromisoformat(today) - dt.timedelta(days=45)).isoformat()
-    raw = {}
-    for i, code in enumerate(codes, 1):
-        try:
-            raw[code] = (finmind("TaiwanStockInstitutionalInvestorsBuySell", code, start),
-                         finmind("TaiwanStockMarginPurchaseShortSale", code, start))
-        except RuntimeError as e:
-            log(f"  {code} 籌碼略過:{e}")
-        if i % 50 == 0:
-            log(f"  籌碼 {i}/{len(codes)}")
-    return raw
+WHO = {"Foreign_Investor": "f", "Investment_Trust": "t", "Dealer_self": "d", "Dealer_Hedging": "d", "Dealer": "d"}
 
 
-def chips(inst, margin, s, inst_date, margin_date):
-    """法人單位為股、融資單位為張。法人沒有交易的日子來源不會列出,視為 0。"""
+def fetch_chips(all_codes, margin_codes, today):
+    """法人:所有有歷史股價的股票;融資:只查候選股。同一天重跑時沿用已抓到的資料。"""
+    tpe = dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+    final = tpe.date().isoformat() > today or tpe.hour >= 21    # 晚上 9 點後法人、融資才都公布
+    st = json.loads(CHIPS.read_text()) if CHIPS.exists() else {}
+    if st.get("today") != today or not st.get("final"):
+        st = dict(today=today, final=final, inst={}, margin={})
+    start = (dt.date.fromisoformat(today) - dt.timedelta(days=75)).isoformat()
+
+    def save():
+        CHIPS.parent.mkdir(exist_ok=True)
+        tmp = CHIPS.with_suffix(".tmp")
+        tmp.write_text(json.dumps(st, separators=(",", ":")))
+        tmp.replace(CHIPS)
+
+    jobs = [("inst", c) for c in all_codes if c not in st["inst"]] + [("margin", c) for c in margin_codes if c not in st["margin"]]
+    log(f"需要查籌碼:{len(jobs)} 次")
+    try:
+        for i, (kind, code) in enumerate(jobs, 1):
+            try:
+                if kind == "inst":
+                    net = {}            # 日期: {f 外資, t 投信, d 自營商, x 三大法人合計} 買賣超股數
+                    for r in finmind("TaiwanStockInstitutionalInvestorsBuySell", code, start):
+                        if r["date"] > today:
+                            continue
+                        n = net.setdefault(r["date"], dict(f=0, t=0, d=0, x=0))
+                        v = r["buy"] - r["sell"]
+                        n["x"] += v
+                        if r["name"] in WHO:
+                            n[WHO[r["name"]]] += v
+                    st["inst"][code] = net
+                else:
+                    st["margin"][code] = sorted([r["date"], r["MarginPurchaseTodayBalance"]] for r in
+                                                finmind("TaiwanStockMarginPurchaseShortSale", code, start) if r["date"] <= today)[-8:]
+            except RuntimeError as e:
+                log(f"  {code} 籌碼略過:{e}")
+            if i % 50 == 0:
+                log(f"  籌碼 {i}/{len(jobs)}")
+                save()
+    finally:
+        save()
+    return st["inst"], st["margin"]
+
+
+def chips(net, margin, s, inst_date, margin_date):
+    """法人原始單位為股,輸出為張。法人沒有交易的日子來源不會列出,視為 0。連續天數為負代表連賣。"""
     out = {}
-    if inst_date:
-        days = [d for d in s["d"] if d <= inst_date][-20:]
+    if net is not None and inst_date:
+        days = [d for d in s["d"] if d <= inst_date][-STREAK_MAX:]
         vol = dict(zip(s["d"], s["v"]))
-        net = {"t": {}, "f": {}}
-        for r in inst:
-            k = {"Investment_Trust": "t", "Foreign_Investor": "f"}.get(r["name"])
-            if k:
-                net[k][r["date"]] = net[k].get(r["date"], 0) + r["buy"] - r["sell"]
-        streak = 0
-        for d in reversed(days):
-            if net["t"].get(d, 0) <= 0:
-                break
-            streak += 1
-        v5 = sum(vol[d] for d in days[-5:])
-        t5, f5 = (sum(net[k].get(d, 0) for d in days[-5:]) for k in "tf")
-        out.update(t_streak=streak, t5=round(t5 / 1000), f5=round(f5 / 1000),
-                   t5p=round(t5 / v5 * 100, 1) if v5 else 0,
-                   f5p=round(f5 / v5 * 100, 1) if v5 else 0)
-    m = sorted((r["date"], r["MarginPurchaseTodayBalance"]) for r in margin)
-    if len(m) >= 6 and m[-1][0] == margin_date and m[-6][1]:
-        out["m5"] = round((m[-1][1] / m[-6][1] - 1) * 100, 1)
+        zero = dict(f=0, t=0, d=0, x=0)
+        for k in "ftdx":
+            v = [net.get(d, zero)[k] for d in reversed(days)]
+            sign = (v[0] > 0) - (v[0] < 0)
+            n = 0
+            while sign and n < len(v) and v[n] * sign > 0:
+                n += 1
+            out[k + "_s"] = n * sign
+            for w in (5, 10, 20):
+                out[f"{k}{w}"] = round(sum(v[:w]) / 1000)
+            if k in "ft":
+                v5 = sum(vol[d] for d in days[-5:])
+                out[k + "5p"] = round(sum(v[:5]) / v5 * 100, 1) if v5 else 0
+        out["t_streak"] = max(0, out["t_s"])
+    if margin and len(margin) >= 6 and margin[-1][0] == margin_date and margin[-6][1]:
+        out["m5"] = round((margin[-1][1] / margin[-6][1] - 1) * 100, 1)
     return out
 
 
 # ---------- 全市場分析 ----------
 COLS = ["code", "name", "market", "industry", "close", "chg", "amount",
-        "r5", "r20", "pre5", "bias", "vr", "lag_r20", "lag_r5", "lag_bias", "lag_vr", "f5p", "t5p", "m5", "amt20"]
+        "r5", "r20", "pre5", "bias", "vr", "lag_r20", "lag_r5", "lag_bias", "lag_vr", "f5p", "t5p", "m5", "amt20",
+        "f_s", "t_s", "d_s", "x_s"] + [f"{k}{w}" for w in (5, 10, 20) for k in "ftdx"]
 
 
 def pct(a, b):
@@ -450,7 +484,7 @@ def rank_ic(series, dates, periods=24, step=5):
     return out
 
 
-def write_market(today, rows, cache, chip):
+def write_market(today, rows, cache, chip, inst_date):
     table, series, count = [], [], {}
     for code, row in rows.items():
         base = row["close"] - row["change"] if row["change"] is not None else None
@@ -465,11 +499,11 @@ def write_market(today, rows, cache, chip):
             series.append(dict(c=c, v=v, ix={d: i for i, d in enumerate(s["d"])}))
             for d in s["d"]:
                 count[d] = count.get(d, 0) + 1
-        for k in ("f5p", "t5p", "m5"):
-            r[k] = chip.get(code, {}).get(k)
+        for k, x in chip.get(code, {}).items():
+            r[k] = x
         table.append([r.get(k) for k in COLS])
     dates = sorted(d for d, n in count.items() if n >= len(series) * .5)
-    MARKET.write_text(json.dumps(dict(date=today, cols=COLS, rows=table, history=len(series), ic=rank_ic(series, dates)),
+    MARKET.write_text(json.dumps(dict(date=today, inst_date=inst_date, cols=COLS, rows=table, history=len(series), ic=rank_ic(series, dates)),
                                  ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     log(f"全市場分析:{len(table)} 檔,有歷史股價 {len(series)} 檔")
 
@@ -493,11 +527,15 @@ def main():
             found[code] = t
     # 突破的優先,其次成交金額大的
     order = sorted(found, key=lambda c: (found[c]["type"] != "break", -found[c]["amt20"]))[:MAX_CANDIDATES]
-    log(f"掃描 {scanned} 檔,候選 {len(found)} 檔,查詢籌碼 {len(order)} 檔")
+    log(f"掃描 {scanned} 檔,候選 {len(found)} 檔,列入 {len(order)} 檔")
+    if scanned < 100:
+        raise SystemExit(f"只成功掃描 {scanned} 檔,資料可能不完整,不更新網頁")
 
-    raw = fetch_chips(order, today)
-    inst_date = max((r["date"] for a, _ in raw.values() for r in a if r["date"] <= today), default=None)
-    margin_date = max((r["date"] for _, b in raw.values() for r in b if r["date"] <= today), default=None)
+    live = sorted((c for c in rows if c in cache and cache[c]["d"][-1] == today), key=lambda c: -rows[c]["amount"])
+    inst, margin = fetch_chips(live, order, today)
+    inst_date = max((d for net in inst.values() for d in net), default=None)
+    margin_date = max((m[-1][0] for m in margin.values() if m), default=None)
+    chip = {c: chips(inst.get(c), margin.get(c), cache[c], inst_date, margin_date) for c in live}
     bad = load_disposition(today)
 
     stocks = []
@@ -507,13 +545,10 @@ def main():
         item = dict(code=code, name=row["name"], market=row["market"], industry=row["industry"],
                     close=row["close"], chg=round((row["close"] / base - 1) * 100, 2) if base else None,
                     disposed=None if bad is None else code in bad, **found[code])
-        if code in raw:
-            item.update(chips(*raw[code], cache[code], inst_date, margin_date))
+        item.update({k: x for k, x in chip.get(code, {}).items() if k in ("t_streak", "t5", "f5", "t5p", "f5p", "m5")})
         stocks.append(item)
-    if scanned < 100:
-        raise SystemExit(f"只成功掃描 {scanned} 檔,資料可能不完整,不更新網頁")
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    write_market(today, rows, cache, {s["code"]: s for s in stocks})
+    write_market(today, rows, cache, chip, inst_date)
     OUT.write_text(json.dumps(dict(
         date=today, inst_date=inst_date, margin_date=margin_date, scanned=scanned, total=len(rows),
         generated=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M"),

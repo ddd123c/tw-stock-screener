@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import update as u
 
 tmp = Path(tempfile.mkdtemp())
+u.CHIPS = tmp / "cache/c.json"
 u.CACHE, u.OUT, u.MARKET = tmp / "cache/p.json", tmp / "s.json", tmp / "m.json"
 days, d = [], dt.date(2026, 12, 25)
 while len(days) < 345:
@@ -66,6 +67,7 @@ def fake(url, headers=None):
         for k, i in enumerate(range(t - 9, t + 1)):
             if i >= t - 3: r.append(dict(date=days[i], name="Investment_Trust", buy=60000, sell=10000))
             r.append(dict(date=days[i], name="Foreign_Investor", buy=0, sell=20000))
+            r.append(dict(date=days[i], name="Dealer_self", buy=5000, sell=0)); r.append(dict(date=days[i], name="Dealer_Hedging", buy=0, sell=1000))
         return {"status": 200, "data": r}
     return {"status": 200, "data": [dict(date=days[i], MarginPurchaseTodayBalance=1000 - (i - t + 9) * 10) for i in range(t - 9, t + 1)]}
 
@@ -91,8 +93,13 @@ assert refetched == ["1102"], refetched   # 只有除權息的那檔重抓
 for k in ("ma200", "bias", "above", "break_vr", "amt20"):   # 還原後與沒有事件的 1100 相同
     assert abs(by["1103"][k] - b[k]) < .02 * (1 if k != "amt20" else 1e6), (k, by["1103"][k], b[k])
 
+ds = [d for d, c in state["calls"]]
+assert ds.count("TaiwanStockInstitutionalInvestorsBuySell") == 151 and ds.count("TaiwanStockMarginPurchaseShortSale") == 101   # 含 1 次事前檢查
 m = json.loads(u.MARKET.read_text()); row = dict(zip(m["cols"], m["rows"][0]))
 assert len(m["rows"]) == 150 and m["history"] == 150 and len(m["ic"]) == 24
+assert (row["t_s"], row["f_s"], row["d_s"]) == (4, -10, 10) and (row["t5"], row["f5"], row["d5"], row["x5"]) == (200, -100, 20, 120)
+assert row["x_s"] == 4 and row["f10"] == -200 and row["d20"] == 40, row
+state["calls"] = []; u.main(); assert len(state["calls"]) < 12, len(state["calls"])   # 同一天重跑不重抓
 c = ref; assert row["r5"] == round((c[-1] / c[-6] - 1) * 100, 2) and row["pre5"] == round((c[-2] / c[-7] - 1) * 100, 2)
 assert row["lag_r5"] == round((c[-6] / c[-11] - 1) * 100, 2) and row["f5p"] is not None and row["amt20"] == by["1100"]["amt20"]
 assert u.spearman([1, 2, 3, 4], [10, 20, 30, 40]) == 1 and u.spearman([1, 2, 3], [3, 2, 1]) == -1
