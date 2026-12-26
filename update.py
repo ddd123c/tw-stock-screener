@@ -2,7 +2,8 @@
 
 資料來源
   證交所 / 櫃買中心 OpenAPI(政府開放資料):當日收盤、公司產業別、處置股
-  FinMind(免費會員,限非商業用途):還原股價、三大法人、融資
+  FinMind(免費會員,限非商業用途):歷史股價、除權息、三大法人、融資
+  還原股價由程式用除權息、減資、分割的參考價自行計算
 只用 Python 標準函式庫,不需要安裝套件。
 """
 import datetime as dt
@@ -53,6 +54,17 @@ class QuotaError(Exception):
     pass
 
 
+class Refused(Exception):
+    """被資料來源拒絕(權限、token 或 IP 封鎖);不可逐檔重試。"""
+
+
+def _msg(e):
+    try:
+        return str(json.loads(e.read().decode("utf-8", "replace")).get("msg", ""))[:200]
+    except Exception:
+        return ""
+
+
 def _ssl():
     # 仍完整驗證憑證;只關閉 Python 3.13 新增的嚴格格式檢查,避免部分政府憑證被誤擋
     ctx = ssl.create_default_context()
@@ -69,8 +81,8 @@ def http_json(url, headers=None):
         except urllib.error.HTTPError as e:
             if e.code == 402:
                 raise QuotaError() from None
-            if e.code in (400, 401, 403, 404):
-                raise RuntimeError(f"HTTP {e.code}:{url.split('?')[0]}") from None
+            if 400 <= e.code < 500 and e.code != 429:
+                raise Refused(f"HTTP {e.code} {_msg(e)}") from None
             err = e
         except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError) as e:
             err = e
@@ -91,6 +103,8 @@ def finmind(dataset, code, start):
             if r.get("status") == 402:
                 raise QuotaError()
             return r.get("data", [])
+        except Refused as e:
+            raise Refused(f"FinMind 拒絕 {dataset}({code or '全市場'}):{e}") from None
         except QuotaError:
             log("  FinMind 本小時額度用完,10 分鐘後繼續…")
             time.sleep(600)
@@ -167,27 +181,61 @@ def load_disposition(today):
 
 
 # ---------- 價格快取 ----------
+EVENTS = {   # 資料集: (變動前價格欄位, 變動後參考價欄位, 是否同時改變股數)
+    "TaiwanStockDividendResult": ("before_price", "after_price", False),
+    "TaiwanStockCapitalReductionReferencePrice": ("ClosingPriceonTheLastTradingDay", "PostReductionReferencePrice", True),
+    "TaiwanStockSplitPrice": ("before_price", "after_price", True),
+    "TaiwanStockParValueChange": ("before_close", "after_ref_close", True),
+}
+
+
+def apply_events(dataset, code, start, d, c, v):
+    """把事件日之前的股價乘上 參考價/前收盤價,成為還原股價。"""
+    kb, ka, shares = EVENTS[dataset]
+    for r in finmind(dataset, code, start):
+        if str(r.get("stock_id", code)) != code:
+            continue
+        before, after = num(r.get(kb)), num(r.get(ka))
+        if not before or not after:
+            continue
+        f = after / before
+        for i, day in enumerate(d):
+            if day >= r["date"]:
+                break
+            c[i] *= f
+            if shares:
+                v[i] /= f
+
+
 def fetch_prices(code, row, today):
-    """抓還原股價,並把整段縮放到與今日實際收盤價一致。"""
+    """抓原始股價並還原權值,最後一天以交易所公布的收盤價為準。"""
     start = (dt.date.fromisoformat(today) - dt.timedelta(days=HISTORY_DAYS)).isoformat()
-    data = [r for r in finmind("TaiwanStockPriceAdj", code, start) if r["close"] > 0 and r["date"] <= today]
+    data = [r for r in finmind("TaiwanStockPrice", code, start) if r["close"] > 0 and r["date"] < today]
     if not data:
         return None
     d = [r["date"] for r in data]
     c = [float(r["close"]) for r in data]
     v = [float(r["Trading_Volume"]) for r in data]
-    if d[-1] == today:
-        k = row["close"] / c[-1]
-    elif row["change"] is not None:      # 來源還沒更新到今天:用今日參考價對齊後補上
+    if len(d) >= MA:             # 太新的股票算不出 200MA,不必花額度查事件
+        apply_events("TaiwanStockDividendResult", code, start, d, c, v)
+        # 台股單日漲跌幅上限 10%;還有更大的跳動,才去查減資、分割、面額變更
+        if any(abs(b / a - 1) > 0.105 for a, b in zip(c[5:], c[6:])):
+            for ds in list(EVENTS)[1:]:
+                apply_events(ds, code, start, d, c, v)
+    if row["change"] is not None:    # 對齊今日參考價(今天剛好除權息時會自動還原)
         k = (row["close"] - row["change"]) / c[-1]
-    else:
-        return None
-    c = [x * k for x in c]
-    if d[-1] != today:
-        d.append(today); c.append(row["close"]); v.append(row["vol"])
-    else:
-        c[-1], v[-1] = row["close"], row["vol"]
+        c = [x * k for x in c]
+    d.append(today); c.append(row["close"]); v.append(row["vol"])
     return dict(d=d, c=[round(x, 4) for x in c], v=v)
+
+
+def preflight(today):
+    """先用一檔確認每個資料集都能用,避免大量錯誤請求害 IP 被封鎖。"""
+    start = (dt.date.fromisoformat(today) - dt.timedelta(days=30)).isoformat()
+    for ds in ["TaiwanStockPrice", "TaiwanStockInstitutionalInvestorsBuySell",
+               "TaiwanStockMarginPurchaseShortSale", *EVENTS]:
+        r = finmind(ds, "2330", start)
+        log(f"  {ds}:可用({len(r)} 筆)")
 
 
 def update_prices(cache, rows, today):
@@ -326,6 +374,7 @@ def main():
     today, rows = load_market()
     log(f"交易日 {today},普通股 {len(rows)} 檔")
     cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
+    preflight(today)
     update_prices(cache, rows, today)
 
     found = {}
@@ -368,4 +417,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        main()
+    except Refused as e:
+        sys.exit(f"已停止:{e}")

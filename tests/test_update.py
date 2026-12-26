@@ -47,10 +47,20 @@ def fake(url, headers=None):
     qs = dict(u.urllib.parse.parse_qsl(url.split("?")[1])); ds, c = qs["dataset"], qs.get("data_id")
     state["calls"].append((ds, c))
     if ds == "TaiwanStockTradingDate": return {"status": 200, "data": [{"date": x} for x in days]}
-    if ds == "TaiwanStockPriceAdj":
+    if ds == "TaiwanStockPrice":
+        if c not in data: return {"status": 200, "data": []}
         p, v = data[c]
-        # 故意給縮放過 0.5 倍的還原序列,驗證會對齊實際收盤
-        return {"status": 200, "data": [dict(date=days[i], close=p[i] * .5, Trading_Volume=v[i]) for i in range(t + 1)]}
+        # 1103:80 天前 1 拆 2 且 40 天前除息 5%,原始價格不連續;還原後應與 data 一致
+        def raw(i):
+            x, w = p[i], v[i]
+            if c == "1103" and i < N - 40: x /= .95
+            if c == "1103" and i < N - 80: x *= 2; w /= 2
+            return x, w
+        return {"status": 200, "data": [dict(date=days[i], close=raw(i)[0], Trading_Volume=raw(i)[1]) for i in range(t + 1)]}
+    if ds in u.EVENTS:
+        kb, ka, _ = u.EVENTS[ds]
+        ev = {"TaiwanStockDividendResult": (N - 40, 100, 95), "TaiwanStockSplitPrice": (N - 80, 200, 100)}.get(ds)
+        return {"status": 200, "data": [{"date": days[ev[0]], "stock_id": c, kb: ev[1], ka: ev[2]}] if c == "1103" and ev else []}
     if ds.startswith("TaiwanStockInst"):
         r = []
         for k, i in enumerate(range(t - 9, t + 1)):
@@ -76,6 +86,17 @@ assert b["below20"] == 20 and b["t_streak"] == 4 and b["t5"] == 200 and b["f5"] 
 assert b["t5p"] == round(200_000 / 7_000_000 * 100, 1) and b["m5"] == round((910 / 960 - 1) * 100, 1)
 assert b["disposed"] is True and by["1103"]["disposed"] is False
 assert by["1101"]["type"] == "near" and "1102" not in by and by["1175"]["industry"] == "玻璃陶瓷"
-refetched = [c for ds, c in state["calls"] if ds == "TaiwanStockPriceAdj"]
+refetched = [c for ds, c in state["calls"] if ds == "TaiwanStockPrice" and c != "2330"]
 assert refetched == ["1102"], refetched   # 只有除權息的那檔重抓
+for k in ("ma200", "bias", "above", "break_vr", "amt20"):   # 還原後與沒有事件的 1100 相同
+    assert abs(by["1103"][k] - b[k]) < .02 * (1 if k != "amt20" else 1e6), (k, by["1103"][k], b[k])
+
+# 被拒絕時必須立刻停止,不能逐檔重試
+n = [0]
+def refuse(url, headers=None):
+    if "finmind" in url: n[0] += 1; raise u.Refused("HTTP 400 level")
+    return fake(url)
+u.http_json = refuse
+try: u.main(); raise SystemExit("應該要停止")
+except u.Refused: assert n[0] == 1
 print("全部通過")
