@@ -385,7 +385,7 @@ def chips(inst, margin, s, inst_date, margin_date):
 
 # ---------- 全市場分析 ----------
 COLS = ["code", "name", "market", "industry", "close", "chg", "amount",
-        "r5", "r20", "pre5", "bias", "vr", "lag_r20", "lag_r5", "lag_bias", "lag_vr", "f5p", "t5p", "m5"]
+        "r5", "r20", "pre5", "bias", "vr", "lag_r20", "lag_r5", "lag_bias", "lag_vr", "f5p", "t5p", "m5", "amt20"]
 
 
 def pct(a, b):
@@ -459,7 +459,8 @@ def write_market(today, rows, cache, chip):
         s = cache.get(code)
         if s and s["d"][-1] == today and len(s["c"]) >= 32:
             c, v, n = s["c"], s["v"], len(s["c"])
-            r.update(factors(c, v, n - 1), pre5=pct(c[-2], c[-7]))
+            r.update(factors(c, v, n - 1), pre5=pct(c[-2], c[-7]),
+                     amt20=round(sum(a * b for a, b in zip(c[-20:], v[-20:])) / 20))
             r.update({"lag_" + k: x for k, x in factors(c, v, n - 6).items()})
             series.append(dict(c=c, v=v, ix={d: i for i, d in enumerate(s["d"])}))
             for d in s["d"]:
