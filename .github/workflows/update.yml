@@ -1,0 +1,46 @@
+name: 每日更新選股
+
+on:
+  schedule:
+    - cron: "37 13 * * 1-5"   # 台灣時間週一至週五 21:37(法人、融資資料都已公布)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/cache/restore@v5
+        with:
+          path: cache
+          key: prices-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: prices-
+      - run: python update.py
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: cache
+          key: prices-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5
