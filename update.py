@@ -189,10 +189,22 @@ EVENTS = {   # 資料集: (變動前價格欄位, 變動後參考價欄位, 是�
 }
 
 
+NO_DATA_ID = {"TaiwanStockParValueChange"}   # 這個資料集只能一次抓全市場
+_whole = {}
+
+
+def event_rows(dataset, code, start):
+    if dataset not in NO_DATA_ID:
+        return finmind(dataset, code, start)
+    if dataset not in _whole:
+        _whole[dataset] = finmind(dataset, None, start)
+    return _whole[dataset]
+
+
 def apply_events(dataset, code, start, d, c, v):
     """把事件日之前的股價乘上 參考價/前收盤價,成為還原股價。"""
     kb, ka, shares = EVENTS[dataset]
-    for r in finmind(dataset, code, start):
+    for r in event_rows(dataset, code, start):
         if str(r.get("stock_id", code)) != code:
             continue
         before, after = num(r.get(kb)), num(r.get(ka))
@@ -231,10 +243,10 @@ def fetch_prices(code, row, today):
 
 def preflight(today):
     """先用一檔確認每個資料集都能用,避免大量錯誤請求害 IP 被封鎖。"""
-    start = (dt.date.fromisoformat(today) - dt.timedelta(days=30)).isoformat()
+    start = (dt.date.fromisoformat(today) - dt.timedelta(days=HISTORY_DAYS)).isoformat()
     for ds in ["TaiwanStockPrice", "TaiwanStockInstitutionalInvestorsBuySell",
                "TaiwanStockMarginPurchaseShortSale", *EVENTS]:
-        r = finmind(ds, "2330", start)
+        r = event_rows(ds, "2330", start)
         log(f"  {ds}:可用({len(r)} 筆)")
 
 
