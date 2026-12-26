@@ -5,7 +5,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import update as u
 
 tmp = Path(tempfile.mkdtemp())
-u.CACHE, u.OUT = tmp / "cache/p.json", tmp / "s.json"
+u.CACHE, u.OUT, u.MARKET = tmp / "cache/p.json", tmp / "s.json", tmp / "m.json"
 days, d = [], dt.date(2026, 12, 25)
 while len(days) < 345:
     if d.weekday() < 5: days.append(d.isoformat())
@@ -90,6 +90,14 @@ refetched = [c for ds, c in state["calls"] if ds == "TaiwanStockPrice" and c != 
 assert refetched == ["1102"], refetched   # 只有除權息的那檔重抓
 for k in ("ma200", "bias", "above", "break_vr", "amt20"):   # 還原後與沒有事件的 1100 相同
     assert abs(by["1103"][k] - b[k]) < .02 * (1 if k != "amt20" else 1e6), (k, by["1103"][k], b[k])
+
+m = json.loads(u.MARKET.read_text()); row = dict(zip(m["cols"], m["rows"][0]))
+assert len(m["rows"]) == 150 and m["history"] == 150 and len(m["ic"]) == 24
+c = ref; assert row["r5"] == round((c[-1] / c[-6] - 1) * 100, 2) and row["pre5"] == round((c[-2] / c[-7] - 1) * 100, 2)
+assert row["lag_r5"] == round((c[-6] / c[-11] - 1) * 100, 2) and row["f5p"] is not None
+assert u.spearman([1, 2, 3, 4], [10, 20, 30, 40]) == 1 and u.spearman([1, 2, 3], [3, 2, 1]) == -1
+# 用「只看當時已知資料」檢查:改動未來價格不能影響因子
+x = list(c); a = u.factors(x, data["1100"][1], N - 6); x[-1] *= 9; assert a == u.factors(x, data["1100"][1], N - 6)
 
 # 被拒絕時必須立刻停止,不能逐檔重試
 n = [0]

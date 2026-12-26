@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 CACHE = ROOT / "cache" / "prices.json"
 OUT = ROOT / "site" / "data" / "screen.json"
+MARKET = ROOT / "site" / "data" / "market.json"
 
 TWSE = "https://openapi.twse.com.tw/v1"
 TPEX = "https://www.tpex.org.tw/openapi/v1"
@@ -382,6 +383,96 @@ def chips(inst, margin, s, inst_date, margin_date):
     return out
 
 
+# ---------- 全市場分析 ----------
+COLS = ["code", "name", "market", "industry", "close", "chg", "amount",
+        "r5", "r20", "pre5", "bias", "vr", "lag_r20", "lag_r5", "lag_bias", "lag_vr", "f5p", "t5p", "m5"]
+
+
+def pct(a, b):
+    return round((a / b - 1) * 100, 2) if b else None
+
+
+def factors(c, v, i):
+    """第 i 天收盤當下就能知道的因子。"""
+    f = dict(r5=pct(c[i], c[i - 5]), r20=pct(c[i], c[i - 20]), bias=None, vr=None)
+    if i >= MA - 1:
+        f["bias"] = pct(c[i], sum(c[i - MA + 1:i + 1]) / MA)
+    base = sum(v[i - 24:i - 4]) / 20
+    if base:                        # 近 5 日均量 / 再往前 20 日均量
+        f["vr"] = round(sum(v[i - 4:i + 1]) / 5 / base, 2)
+    return f
+
+
+def ranks(x):
+    order = sorted(range(len(x)), key=x.__getitem__)
+    out, i = [0.0] * len(x), 0
+    while i < len(x):
+        j = i
+        while j + 1 < len(x) and x[order[j + 1]] == x[order[i]]:
+            j += 1
+        for k in range(i, j + 1):
+            out[order[k]] = (i + j) / 2
+        i = j + 1
+    return out
+
+
+def spearman(x, y):
+    a, b = ranks(x), ranks(y)
+    n = len(a)
+    ma, mb = sum(a) / n, sum(b) / n
+    sab = sum((p - ma) * (q - mb) for p, q in zip(a, b))
+    sa, sb = sum((p - ma) ** 2 for p in a), sum((q - mb) ** 2 for q in b)
+    return sab / (sa * sb) ** .5 if sa and sb else None
+
+
+def rank_ic(series, dates, periods=24, step=5):
+    """每隔 5 個交易日,計算因子排名與『之後 5 日報酬』排名的相關係數。期間互不重疊。"""
+    out = []
+    for back in range(step * periods, 0, -step):
+        if back + MA > len(dates):
+            continue
+        day, end = dates[-1 - back], dates[-1 - back + step]
+        obs = {k: ([], []) for k in ("r5", "r20", "bias", "vr")}
+        for s in series:
+            i = s["ix"].get(day)
+            j = s["ix"].get(end)
+            if i is None or j is None or i < 25:
+                continue
+            fwd = pct(s["c"][j], s["c"][i])
+            for k, x in factors(s["c"], s["v"], i).items():
+                if x is not None:
+                    obs[k][0].append(x); obs[k][1].append(fwd)
+        item = {"date": day}
+        for k, (x, y) in obs.items():
+            r = spearman(x, y) if len(x) >= 50 else None
+            item[k] = round(r, 3) if r is not None else None
+        out.append(item)
+    return out
+
+
+def write_market(today, rows, cache, chip):
+    table, series, count = [], [], {}
+    for code, row in rows.items():
+        base = row["close"] - row["change"] if row["change"] is not None else None
+        r = dict(code=code, name=row["name"], market=row["market"], industry=row["industry"],
+                 close=row["close"], chg=pct(row["close"], base), amount=round(row["amount"]))
+        s = cache.get(code)
+        if s and s["d"][-1] == today and len(s["c"]) >= 32:
+            c, v, n = s["c"], s["v"], len(s["c"])
+            r.update(factors(c, v, n - 1), pre5=pct(c[-2], c[-7]))
+            r.update({"lag_" + k: x for k, x in factors(c, v, n - 6).items()})
+            series.append(dict(c=c, v=v, ix={d: i for i, d in enumerate(s["d"])}))
+            for d in s["d"]:
+                count[d] = count.get(d, 0) + 1
+        for k in ("f5p", "t5p", "m5"):
+            r[k] = chip.get(code, {}).get(k)
+        table.append([r.get(k) for k in COLS])
+    dates = sorted(d for d, n in count.items() if n >= len(series) * .5)
+    MARKET.write_text(json.dumps(dict(date=today, cols=COLS, rows=table, history=len(series), ic=rank_ic(series, dates)),
+                                 ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    log(f"全市場分析:{len(table)} 檔,有歷史股價 {len(series)} 檔")
+
+
 def main():
     today, rows = load_market()
     log(f"交易日 {today},普通股 {len(rows)} 檔")
@@ -421,6 +512,7 @@ def main():
     if scanned < 100:
         raise SystemExit(f"只成功掃描 {scanned} 檔,資料可能不完整,不更新網頁")
     OUT.parent.mkdir(parents=True, exist_ok=True)
+    write_market(today, rows, cache, {s["code"]: s for s in stocks})
     OUT.write_text(json.dumps(dict(
         date=today, inst_date=inst_date, margin_date=margin_date, scanned=scanned, total=len(rows),
         generated=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M"),
