@@ -28,6 +28,11 @@ assert X["C"].shape == (T, N) and X["bad"] == 0
 j = next(k for k, x in enumerate(X["dates"]) if x >= "2021-02-11"); assert np.isnan(X["YOY"][j - 1, 1]) and not np.isnan(X["YOY"][j, 1])
 
 # 不偷看未來:把 600 天之後的資料全部改掉,600 天(含)以前的因子必須完全相同
+P = q.build(list(DB["px"]), get, ready=()); assert "F" not in P and "YOY" not in P      # 沒抓完的資料不能進來
+assert np.isnan(q.streak(np.array([[np.nan], [1.], [2.], [-1.]]))[0, 0]) and q.streak(np.array([[1.], [2.], [-1.]])).ravel().tolist() == [1, 2, 0]
+W = dict(DB["px"]["1005"]); W["c"] = [x * (3 if i < 300 else 1) for i, x in enumerate(W["c"])]
+w = q.build(["1005", "1006"], lambda k, c: W if (k, c) == ("px", "1005") else get(k, c)); assert w["bad"] == 1 and np.isnan(w["C"][299, 0]) and not np.isnan(w["C"][300, 0])
+
 A = q.factors(X); Y = {k: (v.copy() if isinstance(v, np.ndarray) else v) for k, v in X.items()}
 for k in ("O", "C", "V", "A", "F", "T", "D", "YOY", "RHI"): Y[k][601:] = Y[k][601:] * 1.7 + 1
 B = q.factors(Y)

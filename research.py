@@ -188,7 +188,8 @@ def rank_pct(row):
     return out
 
 
-def build(codes, get=load):
+def build(codes, get=load, ready=("inst", "rev", "per")):
+    """ready:已經全部抓完的資料。只抓到一部分時不能用,因為先抓的是現在成交額大的股票,會高估績效。"""
     px = {c: p for c in codes if (p := get("px", c)) and liquid(p)}
     count = {}
     for p in px.values():
@@ -205,9 +206,16 @@ def build(codes, get=load):
         for k in "ocva":
             col[k][t] = np.array(p[k], float)[keep]
         r = np.array(p["c"], float)[keep]
-        if (np.abs(r[6:] / r[5:-1] - 1) > 0.25).any():      # 還原後仍有不合理跳動,資料不可靠
+        jump = np.flatnonzero(np.abs(r[1:] / r[:-1] - 1) > 0.25)
+        if len(jump):                                        # 還原後仍有不合理跳動(例如上市前的興櫃交易):只用跳動之後的資料
+            j = jump[-1] + 1
             bad += 1
-            continue
+            u.log(f"  {c} 在 {dates[t[j]]} 跳動 {(r[j] / r[j - 1] - 1) * 100:.0f}%,只用之後的資料({len(r) - j} 天)")
+            if len(r) - j < 120:
+                continue
+            for k in "ocva":
+                col[k][:t[j]] = np.nan
+            t = t[j:]
         a, b = t[0], t[-1]                                   # 暫停交易期間沿用前一收盤
         for i in range(a + 1, b + 1):
             if np.isnan(col["c"][i]):
@@ -229,13 +237,13 @@ def build(codes, get=load):
                     if d in ix:
                         out[ix[d], n] = v[j]
         return out
-    if any(get("inst", c) for c in good):
+    if "inst" in ready:
         X.update(F=daily("inst", 0), T=daily("inst", 1), D=daily("inst", 2))
-    if any(get("per", c) for c in good):
+    if "per" in ready:
         X.update(PER=daily("per", 0), PBR=daily("per", 1), YLD=daily("per", 2))
     yoy, high = np.full(C.shape, np.nan), np.full(C.shape, np.nan)
     for n, c in enumerate(good):
-        z = get("rev", c)
+        z = get("rev", c) if "rev" in ready else None
         if not z:
             continue
         m = {(y, k): v for y, k, v in z}
@@ -258,7 +266,7 @@ def build(codes, get=load):
 def streak(x):
     out = np.zeros_like(x)
     for i in range(len(x)):
-        out[i] = np.where(x[i] > 0, (out[i - 1] if i else 0) + 1, 0)
+        out[i] = np.where(np.isnan(x[i]), np.nan, np.where(x[i] > 0, (np.nan_to_num(out[i - 1]) if i else 0) + 1, 0))
     return out
 
 
@@ -351,6 +359,18 @@ def simulate(score, X, t0, t1, every=1):
     return np.array(eq), trades
 
 
+def signal_edge(score, X, t0, t1):
+    """不受持股檔數限制:所有訊號之後 20 日的平均報酬,減去同一天全部股票的平均(未扣成本)。"""
+    O, C, day, n = X["O"], X["C"], [], 0
+    for t in range(t0, min(t1, len(C) - HOLD - 1)):
+        fwd = O[t + 1 + HOLD] / O[t + 1] - 1
+        s = ~np.isnan(score[t]) & ~np.isnan(fwd) & (O[t + 1] < C[t] * 1.095)
+        if s.any():
+            day.append(fwd[s].mean() - np.nanmean(fwd[X["ok"][t]]))
+            n += int(s.sum())
+    return (round(float(np.mean(day)) * 100, 2), n) if n >= 30 else (None, n)
+
+
 def perf(eq):
     if len(eq) < 20:
         return None
@@ -432,7 +452,10 @@ def analyse(X, uni, left):
                     avg=round(float(np.mean(trades)) * 100, 2) if trades else None)
     strategies = [summary("比較基準:全部股票平均", bench)]
     for name, score, every in S:
-        strategies.append(summary(name, *simulate(score, X, t0, T, every)))
+        s = summary(name, *simulate(score, X, t0, T, every))
+        s["edge"], s["signals"] = signal_edge(score, X, t0, T)
+        s["edge_test"], _ = signal_edge(score, X, split, T)
+        strategies.append(s)
     return dict(date=dates[-1], start=dates[t0], split=dates[split], stocks=len(X["codes"]), delisted=uni.get("delisted", 0), dropped=X["bad"],
                 left=left, used=used, factors=table, strategies=strategies, days=dates[t0 + 1:T][::step],
                 generated=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M"))
@@ -443,12 +466,12 @@ def main():
     left = fetch_all(uni)
     u.log("還缺:", left)
     if not left.get("px"):
-        out = analyse(build(uni["codes"]), uni, left)
+        out = analyse(build(uni["codes"], ready=[k for k in ("inst", "rev", "per") if left.get(k) == 0]), uni, left)
         OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         for f in out["factors"]:
             u.log(f"{f['name']:<16} IC20 {f['ic20']} t {f['t20']} 驗收 {f['oos_ic']}")
         for s in out["strategies"]:
-            u.log(s["name"], s["all"], "驗收", s["test"], s["n"])
+            u.log(s["name"], s["all"], "驗收", s["test"], s["n"], "訊號超額", s.get("edge"), s.get("edge_test"))
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
             f.write(f"more={'yes' if any(left.values()) else 'no'}\n")

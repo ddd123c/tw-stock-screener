@@ -6,6 +6,9 @@ on:
       round:
         description: 第幾輪(自動續跑用,不用改)
         default: "1"
+      budget:
+        description: 這一輪最多抓幾分鐘(0 = 只重算,不抓資料)
+        default: "285"
 
 permissions:
   contents: write
@@ -34,6 +37,7 @@ jobs:
         run: python research.py
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          BUDGET_MIN: ${{ inputs.budget }}
       - uses: actions/cache/save@v5
         if: always()
         with:
