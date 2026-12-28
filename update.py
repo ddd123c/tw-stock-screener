@@ -57,6 +57,10 @@ class QuotaError(Exception):
     pass
 
 
+class NotReady(Exception):
+    pass
+
+
 class Refused(Exception):
     """被資料來源拒絕(權限、token 或 IP 封鎖);不可逐檔重試。"""
 
@@ -154,8 +158,21 @@ def load_market():
                               close=close, change=num(r["Change"]),
                               vol=num(r[kv]) or 0, amount=num(r[ka]) or 0)
     if len(dates) < 2 or len(set(dates.values())) != 1:
-        raise SystemExit(f"上市與上櫃的資料日期不一致,稍後再試:{dates}")
+        raise NotReady(f"上市與上櫃的資料日期不一致:{dates}")
     return dates["上市"], rows
+
+
+def wait_market():
+    """證交所的開放資料有時比櫃買中心晚幾小時更新,最多等 WAIT_MIN 分鐘。"""
+    end = time.time() + 60 * float(os.environ.get("WAIT_MIN", "0"))
+    while True:
+        try:
+            return load_market()
+        except NotReady as e:
+            if time.time() > end:
+                sys.exit(f"{e}。網站保留前一次的結果,下一次排程會再試")
+            log(f"{e},15 分鐘後再試")
+            time.sleep(900)
 
 
 def load_disposition(today):
@@ -511,7 +528,7 @@ def write_market(today, rows, cache, chip, inst_date):
 
 
 def main():
-    today, rows = load_market()
+    today, rows = wait_market()
     log(f"交易日 {today},普通股 {len(rows)} 檔")
     cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
     preflight(today)

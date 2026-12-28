@@ -116,6 +116,22 @@ u.dt = types.SimpleNamespace(datetime=Early, date=real.date, timedelta=real.time
 u.CHIPS.unlink(); u.main(); e = json.loads(u.OUT.read_text()); assert e["date"] == days[-1] and e["inst_date"] == days[-2] == e["margin_date"]
 u.dt = real
 
+# 上市、上櫃日期不同步:先等待,資料到齊後繼續
+import time as _t
+n, slept = [0], []
+def late(url, headers=None):
+    r = fake(url)
+    if "STOCK_DAY_ALL" in url:
+        n[0] += 1
+        if n[0] < 3: r = [dict(x, Date="1151224") for x in r]
+    return r
+u.http_json, sl, u.time.sleep = late, _t.sleep, slept.append
+os.environ["WAIT_MIN"] = "60"; assert u.wait_market()[0] == days[-1] and slept == [900, 900]
+os.environ["WAIT_MIN"] = "0"; n[0] = 0
+try: u.wait_market(); raise AssertionError
+except SystemExit: pass
+u.time.sleep, u.http_json = sl, fake
+
 # 被拒絕時必須立刻停止,不能逐檔重試
 n = [0]
 def refuse(url, headers=None):

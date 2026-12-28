@@ -89,7 +89,7 @@ def universe():
     f = R / "universe.json"
     if f.exists():
         return json.loads(f.read_text())
-    today, rows = u.load_market()
+    today, rows = u.wait_market()
     codes = sorted(rows, key=lambda c: -rows[c]["amount"])
     gone = []
     try:                                # 納入已下市股票,減少「只看倖存者」的偏差

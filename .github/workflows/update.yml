@@ -3,6 +3,7 @@ name: 每日更新選股
 on:
   schedule:
     - cron: "37 13 * * 1-5"   # 台灣時間週一至週五 21:37(法人、融資資料都已公布)
+    - cron: "7 21 * * 1-5"    # 台灣時間週二至週六 05:07 補跑;前一晚已完成的話幾分鐘就結束
   workflow_dispatch:
 
 permissions:
@@ -34,6 +35,7 @@ jobs:
       - run: python update.py
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          WAIT_MIN: ${{ github.event_name == 'schedule' && '150' || '0' }}
       - uses: actions/cache/save@v5
         if: always()
         with:
