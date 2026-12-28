@@ -164,6 +164,25 @@ def run(X, make_all=None):
                 days=dates[start + 1:][::step], generated=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M"))
 
 
+def save_models(X, folder=None):
+    """用全部資料訓練正式模型,供每日更新計算 AI 排名。"""
+    folder = folder or u.ROOT / "models"
+    folder.mkdir(exist_ok=True)
+    names, Z, Y = dataset(X)
+    days = list(range(240, len(Y) - H - 1, STEP))
+    sel = np.zeros(Y.shape, bool)
+    sel[days] = X["ok"][days] & ~np.isnan(Y[days])
+    files = []
+    for name, make in models().items():
+        if name in ("LightGBM", "CatBoost"):
+            for i, m in enumerate(make().fit(Z[sel], Y[sel]).m):
+                f = f"{name.lower()}{i}." + ("txt" if name == "LightGBM" else "cbm")
+                (m.booster_ if name == "LightGBM" else m).save_model(str(folder / f))
+                files.append(f)
+    (folder / "meta.json").write_text(json.dumps(dict(features=names, files=files, trained=X["dates"][-1]), ensure_ascii=False))
+    u.log("已儲存正式模型", files, int(sel.sum()), "筆")
+
+
 def main():
     f = q.R / "universe.json"
     if not f.exists():
@@ -171,7 +190,9 @@ def main():
     codes = json.loads(f.read_text())["codes"]
     ready = [k for k in ("inst", "rev", "per") if len(list((q.R / k).glob("*.json"))) > 1000]
     u.log("資料:", ready)
-    out = run(q.build(codes, ready=ready))
+    X = q.build(codes, ready=ready)
+    save_models(X)
+    out = run(X)
     OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     for m in out["models"]:
         u.log({k: v for k, v in m.items() if k != "curve"})

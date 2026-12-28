@@ -13,8 +13,8 @@ main{max-width:1180px;margin:auto;padding:24px 16px 48px}
 h1{font-size:24px;margin:0}
 header p{margin:4px 0 0;color:var(--sub);font-size:14px}
 .demo,.err{background:var(--warnbg);color:var(--warn);padding:10px 14px;border-radius:8px;margin-top:14px}
-.tabs{display:flex;gap:4px;margin:20px 0 12px;border-bottom:1px solid var(--line)}
-.tabs button{border:0;background:none;color:var(--sub);font:inherit;font-weight:600;padding:10px 14px;border-bottom:3px solid transparent;cursor:pointer;margin-bottom:-1px}
+.tabs{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;margin:20px 0 12px;border-bottom:1px solid var(--line)}
+.tabs button{white-space:nowrap;border:0;background:none;color:var(--sub);font:inherit;font-weight:600;padding:10px 14px;border-bottom:3px solid transparent;cursor:pointer;margin-bottom:-1px}
 .tabs button[aria-selected=true]{color:var(--acc);border-color:var(--acc)}
 .filters{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(158px,1fr));gap:12px 16px;align-items:end}
 .filters label{font-size:13px;color:var(--sub);display:block}
@@ -64,70 +64,82 @@ nav button[aria-current=page]{background:var(--accbg);color:var(--acc)}
 <body>
 <main>
 <header><h1>台股研究台</h1><p id="meta">讀取資料中…</p></header>
-<nav aria-label="功能"><button data-v="screen" aria-current="page">200MA 選股</button><button data-v="inst">法人連買</button><button data-v="strong">強勢排名</button><button data-v="breadth">市場寬度</button><button data-v="heat">產業熱力圖</button><button data-v="factor">量化關係</button><button data-v="test">回測</button><button data-v="live">盤中即時</button></nav>
+<nav aria-label="功能"><button data-v="screen" aria-current="page">選股</button><button data-v="inst">法人連買</button><button data-v="strong">強勢排名</button><button data-v="breadth">市場寬度</button><button data-v="heat">產業熱力圖</button><button data-v="factor">量化關係</button><button data-v="test">回測</button><button data-v="live">盤中即時</button></nav>
 <div id="notice"></div>
 <div id="v-screen"><div class="tabs" role="tablist">
-<button role="tab" data-t="break" aria-selected="true">剛突破 <span id="n-break"></span></button>
-<button role="tab" data-t="near" aria-selected="false">接近突破 <span id="n-near"></span></button>
+<button role="tab" data-t="high" aria-selected="true">創一年新高 <span id="n-high"></span></button>
+<button role="tab" data-t="rev" aria-selected="false">營收成長 <span id="n-rev"></span></button>
+<button role="tab" data-t="break" aria-selected="false">突破 200MA <span id="n-break"></span></button>
+<button role="tab" data-t="near" aria-selected="false">接近 200MA <span id="n-near"></span></button>
 </div>
 <section class="filters" aria-label="篩選條件">
-<label data-only="break">突破後幾天內<input type="number" id="days" min="1" max="20"></label>
-<label><span id="vr-l">突破日量 ÷ 20 日均量 ≥</span><input type="number" id="vr" min="0" step="0.1"></label>
+<label data-only="high break"><span id="days-l"></span><input type="number" id="days" min="1" max="20"></label>
+<label data-only="rev">月營收年增 ≥(%)<input type="number" id="yoy" min="10" step="5"></label>
+<label data-only="rev">距一年高點 ≤(%)<input type="number" id="gap" min="0" max="15" step="1"></label>
+<label><span id="vr-l">當日量 ÷ 20 日均量 ≥</span><input type="number" id="vr" min="0" step="0.1"></label>
 <label>日均成交額 ≥(萬元)<input type="number" id="amt" min="0" step="500"></label>
 <label>籌碼至少符合<select id="chip"><option value="0">不限</option><option value="1">1 項</option><option value="2">2 項</option><option value="3">3 項</option></select></label>
+<label>投信連買<select id="trust"><option value="0">不限</option><option value="1">1 天以上</option><option value="3">3 天以上</option><option value="5">5 天以上</option></select></label>
+<label>AI 排名<select id="ai"><option value="0">不限</option><option value="50">前 50%</option><option value="70">前 30%</option><option value="90">前 10%</option></select></label>
 <label data-only="break">高出 200MA ≤(%)<input type="number" id="bias" min="0" step="1"></label>
 <label>產業<select id="ind"></select></label>
 <label class="ck"><input type="checkbox" id="slope">200MA 上彎</label>
 <label class="ck" data-only="break"><input type="checkbox" id="fresh">排除反覆穿越</label>
 <label class="ck"><input type="checkbox" id="disp">排除處置股</label>
 </section>
-<div class="bar"><strong id="count" aria-live="polite"></strong><span><select id="sort" aria-label="排序"><option value="chip">籌碼優先,再比量能</option><option value="vol">量能優先,再比籌碼</option><option value="amt">日均成交額</option><option value="bias">離 200MA 最近</option></select> <button id="reset">恢復預設條件</button></span></div>
+<div class="bar"><strong id="count" aria-live="polite"></strong><span><select id="sort" aria-label="排序"><option value="chip">籌碼優先,再比量能</option><option value="vol">量能優先,再比籌碼</option><option value="trust">投信連買天數</option><option value="ai">AI 排名</option><option value="yoy">月營收年增率</option><option value="amt">日均成交額</option><option value="bias">離 200MA 最近</option></select> <button id="reset">恢復預設條件</button></span></div>
 <section class="list" id="list"></section>
 <details><summary>條件怎麼算</summary>
-<p><b>突破:</b>還原收盤價由 200 日均線下方站上,且之後每天都收在線上。「排除反覆穿越」要求突破前 20 日至少有 15 天在線下。</p>
+<p><b>創一年新高:</b>還原收盤價高於之前 240 個交易日的最高收盤,且當日量達 20 日均量的 1.5 倍(可調整)。</p>
+<p><b>營收成長:</b>最新月營收年增 20% 以上,而且股價距離一年最高收盤 10% 以內(可調整)。月營收從次月 11 日起採用。</p>
+<p><b>AI 排名:</b>LightGBM 和 CatBoost 依 25 項左右的因子,預測之後 20 個交易日的相對強弱。「前 10%」代表模型認為它比 90% 的股票強。它比較擅長避開弱股,不適合單獨使用;流動性不足的股票沒有排名。</p>
+<p><b>突破 200MA:</b>還原收盤價由 200 日均線下方站上,且之後每天都收在線上。「排除反覆穿越」要求突破前 20 日至少有 15 天在線下。</p>
 <p><b>籌碼三項:</b>① 投信連續買超 3 天以上;② 外資近 5 日合計買超;③ 近 5 日融資減少,或融資增幅小於股價漲幅。</p>
 <p><b>小圖:</b>近 60 日收盤價偏離 200MA 的百分比,橫線就是 200MA。</p>
-<p><b>籌碼查詢範圍:</b>每天最多 300 檔,突破的股票優先,其次依日均成交額;超出的不會列出。</p></details></div>
+<p><b>籌碼查詢範圍:</b>法人涵蓋所有有歷史股價的股票;融資每天最多查 300 檔,創新高和突破的優先,沒查到的不顯示融資。</p></details></div>
 <div id="v-inst" hidden></div><div id="v-strong" hidden></div><div id="v-breadth" hidden></div><div id="v-heat" hidden></div><div id="v-factor" hidden></div><div id="v-test" hidden></div><div id="v-live" hidden></div>
 <footer>資料來源:臺灣證券交易所、證券櫃檯買賣中心(政府資料開放授權)、FinMind。僅供個人研究,不構成投資建議。</footer>
 </main>
 <script>
-const $=i=>document.getElementById(i),DEF={break:{days:5,vr:1.5,amt:2000,chip:1,bias:10,slope:false,fresh:true,disp:true},near:{days:5,vr:0,amt:2000,chip:2,bias:10,slope:false,fresh:true,disp:true}};
-let D,tab='break',S=structuredClone(DEF);
-try{const s=JSON.parse(localStorage.getItem('ma200')||'{}');for(const k in S)Object.assign(S[k],s[k])}catch{}
+const $=i=>document.getElementById(i),DEF=Object.fromEntries([['high',{days:1,vr:1.5}],['rev',{}],['break',{days:5,vr:1.5,chip:1}],['near',{chip:2}]].map(([k,v])=>[k,{days:5,vr:0,amt:2000,chip:0,bias:10,yoy:20,gap:10,trust:0,ai:0,slope:false,fresh:true,disp:true,...v}]));
+let D,tab='high',S=structuredClone(DEF);
+try{const s=JSON.parse(localStorage.getItem('screen2')||'{}');for(const k in S)Object.assign(S[k],s[k])}catch{}
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const sg=(x,d=1)=>(x>0?'+':'')+x.toFixed(d),cls=x=>x>0?'up':x<0?'down':'',lots=x=>(x>0?'+':'')+x.toLocaleString();
 function tests(s){return[
  ['t_streak'in s,s.t_streak>=3,s.t_streak?`投信連買 ${s.t_streak} 天`:'投信未買超'],
  ['f5'in s,s.f5>0,`外資 5 日 ${lots(s.f5||0)} 張`],
  ['m5'in s,s.m5<=0||s.m5<s.chg5,`融資 5 日 ${sg(s.m5||0)}%`]]}
-const hits=s=>tests(s).filter(t=>t[0]&&t[1]).length,vol=s=>s.type=='break'?s.break_vr:s.vr;
+const hits=s=>tests(s).filter(t=>t[0]&&t[1]).length,hi=s=>(s.hi||[]).find(([a,v])=>a<S.high.days&&v>=S.high.vr),vol=s=>tab=='high'?(hi(s)||[0,0])[1]:tab=='break'?s.break_vr:s.vr;
+const IN={high:s=>!!hi(s),rev:s=>s.yoy!=null&&s.yoy>=S.rev.yoy&&s.hi_gap!=null&&-s.hi_gap<=S.rev.gap,break:s=>s.type=='break'&&s.above<=S.break.days&&s.bias<=S.break.bias&&(!S.break.fresh||s.below20>=15),near:s=>s.type=='near'};
 function spark(a){const lo=Math.min(0,...a),hi=Math.max(0,...a),r=hi-lo||1,y=v=>(38-(v-lo)/r*34).toFixed(1),z=y(0);
  return`<svg viewBox="0 0 180 42" preserveAspectRatio="none" role="img" aria-label="近 60 日偏離 200MA,目前 ${sg(a[a.length-1])}%"><line x1="0" x2="180" y1="${z}" y2="${z}" stroke="var(--sub)" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/><polyline fill="none" stroke="var(--acc)" stroke-width="2" vector-effect="non-scaling-stroke" points="${a.map((v,i)=>(i*180/(a.length-1)).toFixed(1)+','+y(v)).join(' ')}"/></svg>`}
 function row(s){return`<div class="row"><div><b>${esc(s.name)}</b> ${s.code}${s.disposed?'<span class="tag">處置</span>':''}<small>${s.market}・${esc(s.industry)}</small></div>
 <div class="c-price"><b>${s.close.toLocaleString()}</b><small class="${cls(s.chg)}">${s.chg==null?'—':sg(s.chg,2)+'%'}</small></div>
 <div class="c-spark">${spark(s.spark)}</div>
-<div data-l="均線">${s.type=='break'?`<b>突破第 ${s.above} 天</b>`:'<b>尚未突破</b>'}<small>${s.bias<0?'低於':'高出'} 200MA ${Math.abs(s.bias).toFixed(1)}%</small></div>
-<div data-l="量能">${s.type=='break'?`<b>突破日 ${s.break_vr.toFixed(1)} 倍</b><small>今日 ${s.vr.toFixed(1)} 倍</small>`:`<b>今日 ${s.vr.toFixed(1)} 倍</b>`}<small>日均 ${(s.amt20/1e8).toFixed(1)} 億</small></div>
-<div class="c-chip chips">${tests(s).map(t=>t[0]?`<span class="chip${t[1]?' on':''}">${t[1]?'✓ ':''}${t[2]}</span>`:'').join('')||'<span class="chip">無籌碼資料</span>'}</div></div>`}
-function draw(){const f=S[tab];
- const pass=s=>s.type==tab&&vol(s)>=f.vr&&s.amt20>=f.amt*1e4&&hits(s)>=f.chip&&(!f.slope||s.slope>0)&&(!f.disp||!s.disposed)&&($('ind').value==''||s.industry==$('ind').value)&&(tab=='near'||s.above<=f.days&&s.bias<=f.bias&&(!f.fresh||s.below20>=15));
- const k={chip:s=>[hits(s),vol(s)],vol:s=>[vol(s),hits(s)],amt:s=>[s.amt20,0],bias:s=>[-Math.abs(s.bias),0]}[$('sort').value];
+<div data-l="型態">${{high:()=>{const h=hi(s)||[0];return`<b>${h[0]?h[0]+' 天前':'今日'}創新高</b>`},rev:()=>`<b>營收年增 ${s.yoy.toFixed(0)}%</b><small>${s.hi_gap<0?`距一年高點 ${(-s.hi_gap).toFixed(1)}%`:'位於一年高點'}</small>`,break:()=>`<b>突破第 ${s.above} 天</b>`,near:()=>'<b>尚未突破</b>'}[tab]()}<small>${s.bias<0?'低於':'高出'} 200MA ${Math.abs(s.bias).toFixed(1)}%</small></div>
+<div data-l="量能">${tab=='break'||tab=='high'&&(hi(s)||[0])[0]?`<b>${tab=='break'?'突破日':'新高日'} ${vol(s).toFixed(1)} 倍</b><small>今日 ${s.vr.toFixed(1)} 倍</small>`:`<b>今日 ${s.vr.toFixed(1)} 倍</b>`}<small>日均 ${(s.amt20/1e8).toFixed(1)} 億</small></div>
+<div class="c-chip chips">${s.ai==null?'':`<span class="chip${s.ai>=50?' on':''}">AI ${s.ai>=50?'前 '+Math.max(1,100-s.ai):'後 '+Math.max(1,s.ai)}%</span>`}${tab!='rev'&&s.yoy>=20?`<span class="chip on">營收年增 ${s.yoy.toFixed(0)}%</span>`:''}${tests(s).map(t=>t[0]?`<span class="chip${t[1]?' on':''}">${t[1]?'✓ ':''}${t[2]}</span>`:'').join('')||'<span class="chip">無籌碼資料</span>'}</div></div>`}
+function draw(){const f=S[tab];counts();
+ const pass=s=>IN[tab](s)&&vol(s)>=f.vr&&(s.t_streak||0)>=f.trust&&(!f.ai||s.ai>=f.ai)&&s.amt20>=f.amt*1e4&&hits(s)>=f.chip&&(!f.slope||s.slope>0)&&(!f.disp||!s.disposed)&&($('ind').value==''||s.industry==$('ind').value);
+ const k={chip:s=>[hits(s),vol(s)],vol:s=>[vol(s),hits(s)],trust:s=>[s.t_streak||0,hits(s)],ai:s=>[s.ai??-1,hits(s)],yoy:s=>[s.yoy??-1e9,0],amt:s=>[s.amt20,0],bias:s=>[-Math.abs(s.bias),0]}[$('sort').value];
  const L=D.stocks.filter(pass).sort((a,b)=>{const x=k(a),y=k(b);return y[0]-x[0]||y[1]-x[1]});
  $('count').textContent=`符合 ${L.length} 檔`;
- $('list').innerHTML=L.length?'<div class="row head"><div>股票</div><div>收盤</div><div>近 60 日相對 200MA</div><div>均線</div><div>量能</div><div>籌碼</div></div>'+L.map(row).join(''):'<div class="empty">目前沒有股票符合這組條件。可以先調低量能倍數,或減少籌碼符合項數。</div>'}
+ $('list').innerHTML=L.length?'<div class="row head"><div>股票</div><div>收盤</div><div>近 60 日相對 200MA</div><div>型態</div><div>量能</div><div>AI 與籌碼</div></div>'+L.map(row).join(''):'<div class="empty">目前沒有股票符合這組條件。可以先調低量能倍數,或減少籌碼符合項數。</div>'}
+function counts(){const t0=tab;for(const t in S){tab=t;$('n-'+t).textContent=D.stocks.filter(s=>IN[t](s)&&vol(s)>=S[t].vr&&s.amt20>=S[t].amt*1e4).length}tab=t0}
 function load(){const f=S[tab];for(const i in f){const e=$(i);e.type=='checkbox'?e.checked=f[i]:e.value=f[i]}
- document.querySelectorAll('[data-only]').forEach(e=>e.style.display=e.dataset.only==tab?'':'none');
- $('vr-l').textContent=tab=='break'?'突破日量 ÷ 20 日均量 ≥':'今日量 ÷ 20 日均量 ≥';
+ document.querySelectorAll('[data-only]').forEach(e=>e.style.display=e.dataset.only.split(' ').includes(tab)?'':'none');
+ $('days-l').textContent=tab=='high'?'幾天內創新高(最多 5)':'突破後幾天內';$('days').max=tab=='high'?5:20;
+ $('vr-l').textContent=tab=='break'?'突破日量 ÷ 20 日均量 ≥':tab=='high'?'新高日量 ÷ 20 日均量 ≥':'今日量 ÷ 20 日均量 ≥';
  document.querySelectorAll('[role=tab]').forEach(b=>b.setAttribute('aria-selected',b.dataset.t==tab));draw()}
 document.querySelectorAll('[role=tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.t;load()});
-document.querySelector('.filters').addEventListener('input',e=>{const i=e.target.id;if(i in S[tab]){S[tab][i]=e.target.type=='checkbox'?e.target.checked:+e.target.value||0;try{localStorage.setItem('ma200',JSON.stringify(S))}catch{}}draw()});
+document.querySelector('.filters').addEventListener('input',e=>{const i=e.target.id;if(i in S[tab]){S[tab][i]=e.target.type=='checkbox'?e.target.checked:+e.target.value||0;try{localStorage.setItem('screen2',JSON.stringify(S))}catch{}}draw()});
 $('sort').onchange=draw;
-$('reset').onclick=()=>{S[tab]={...DEF[tab]};$('ind').value='';try{localStorage.setItem('ma200',JSON.stringify(S))}catch{}load()};
+$('reset').onclick=()=>{S[tab]={...DEF[tab]};$('ind').value='';try{localStorage.setItem('screen2',JSON.stringify(S))}catch{}load()};
 function start(d){D=d;$('meta').textContent=`${d.date} 收盤・掃描 ${d.scanned.toLocaleString()} 檔・法人資料至 ${d.inst_date||'無'}・融資資料至 ${d.margin_date||'無'}`;
  if(d.demo)$('notice').innerHTML='<div class="demo"><b>這是示範資料</b>,股票與數字都是虛構的。第一次更新完成後會換成真實資料。</div>';
  else if(d.stocks.some(s=>s.disposed===null))$('notice').innerHTML='<div class="err">今天讀不到處置股名單,「排除處置股」暫時沒有作用。</div>';
- for(const t of['break','near'])$('n-'+t).textContent=d.stocks.filter(s=>s.type==t).length;
+ if(d.partial)$('notice').innerHTML+='<div class="demo">證交所官方行情要到隔天早上才更新。目前上市股票先用 FinMind 補上成交額較大的,市場寬度和熱力圖缺少部分小型股,明早會自動補齊。</div>';
  $('ind').innerHTML='<option value="">全部</option>'+[...new Set(d.stocks.map(s=>s.industry))].sort().map(x=>`<option>${esc(x)}</option>`).join('');load()}
 fetch('data/screen.json',{cache:'no-cache'}).then(r=>{if(!r.ok)throw 0;return r.json()}).then(start).catch(()=>{$('meta').textContent='';$('count').textContent='';$('notice').innerHTML='<div class="err">讀不到選股資料。請確認 GitHub Actions 的更新已成功執行;在自己電腦上看時,要用「python -m http.server」開啟,不能直接點兩下檔案。</div>'});
 </script>

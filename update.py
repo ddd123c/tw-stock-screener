@@ -20,6 +20,8 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 CACHE = ROOT / "cache" / "prices.json"
 CHIPS = ROOT / "cache" / "chips.json"
+REV = ROOT / "cache" / "revenue.json"
+TWSE_DAY = ROOT / "cache" / "twse_day.json"
 OUT = ROOT / "site" / "data" / "screen.json"
 MARKET = ROOT / "site" / "data" / "market.json"
 
@@ -132,7 +134,7 @@ def roc_date(s):
 
 
 def load_market():
-    """回傳 (交易日, {代號: 當日資料})。只留有公司基本資料的普通股。"""
+    """回傳 (交易日, {代號: 當日資料}, 上市是否不完整)。只留有公司基本資料的普通股。"""
     comp = {}
     for r in http_json(f"{TWSE}/opendata/t187ap03_L"):
         comp[r["公司代號"].strip()] = ("上市", r["公司簡稱"].strip(), r["產業別"].strip())
@@ -157,9 +159,42 @@ def load_market():
                               industry=INDUSTRY.get(comp[code][2].zfill(2), "其他"),
                               close=close, change=num(r["Change"]),
                               vol=num(r[kv]) or 0, amount=num(r[ka]) or 0)
-    if len(dates) < 2 or len(set(dates.values())) != 1:
+    if len(dates) < 2 or dates["上市"] > dates["上櫃"]:
         raise NotReady(f"上市與上櫃的資料日期不一致:{dates}")
-    return dates["上市"], rows
+    today = dates["上櫃"]
+    if dates["上市"] == today:
+        return today, rows, False
+    # 證交所 OpenAPI 的收盤行情通常隔天早上才更新;當晚先用 FinMind 逐檔補,清晨再由官方資料補齊
+    log(f"證交所開放資料還停在 {dates['上市']},改用 FinMind 補上市股票 {today} 的行情")
+    return today, twse_from_finmind(today, rows), True
+
+
+def twse_from_finmind(today, rows):
+    cached = set(json.loads(CACHE.read_text())) if CACHE.exists() else set()
+    old = {c: r for c, r in rows.items() if r["market"] == "上市"}
+    want = sorted((c for c, r in old.items() if c in cached or r["amount"] >= MIN_TODAY_AMOUNT), key=lambda c: -old[c]["amount"])
+    st = json.loads(TWSE_DAY.read_text()) if TWSE_DAY.exists() else {}
+    if st.get("date") != today:
+        st = dict(date=today, px={})
+    todo = [c for c in want if c not in st["px"]]
+    log(f"需要補行情:{len(todo)} 檔")
+    try:
+        for i, c in enumerate(todo, 1):
+            r = [x for x in finmind("TaiwanStockPrice", c, today) if x["date"] == today and x["close"] > 0]
+            if i == 20 and not st["px"] and not r:
+                raise NotReady(f"FinMind 也還沒有 {today} 的上市行情")
+            if r:
+                st["px"][c] = [r[0]["close"], r[0]["spread"], r[0]["Trading_Volume"], r[0]["Trading_money"]]
+            if i % 100 == 0:
+                log(f"  {i}/{len(todo)}")
+    finally:
+        TWSE_DAY.parent.mkdir(exist_ok=True)
+        TWSE_DAY.write_text(json.dumps(st, separators=(",", ":")))
+    out = {c: r for c, r in rows.items() if r["market"] != "上市"}
+    for c, (close, chg, vol, amt) in st["px"].items():
+        if c in old:
+            out[c] = dict(old[c], close=float(close), change=float(chg), vol=float(vol), amount=float(amt))
+    return out
 
 
 def wait_market():
@@ -281,6 +316,9 @@ def update_prices(cache, rows, today):
                 todo.append(code)
             continue
         if s["d"][-1] == today:
+            # 前一晚用 FinMind 補的行情,隔天以官方參考價再核對一次;不符代表當天除權息,重抓還原股價
+            if row["change"] is not None and len(s["c"]) > 1 and abs(row["close"] - row["change"] - s["c"][-2]) > 0.011:
+                todo.append(code)
             continue
         # 今日收盤 - 漲跌 = 參考價;與昨收不同代表除權息、減資或分割,要重抓還原股價
         ok = (s["d"][-1] == prev and row["change"] is not None
@@ -347,6 +385,9 @@ def tech(s):
         amt20=round(amt20),
         spark=[round((c[i] / ma[i] - 1) * 100, 1) for i in range(n - SPARK, n)],
     )
+    # 近 5 天內創一年新高(收盤高於之前 240 天的最高收盤)的日子與當天量能倍數
+    r["hi"] = [[a, round(vr(last - a), 2)] for a in range(5) if last - a >= 240 and c[last - a] > max(c[last - a - 240:last - a])]
+    r["hi_gap"] = round((c[last] / max(c[-240:]) - 1) * 100, 1) if n >= 240 else None
     if 0 < above <= MAX_ABOVE_DAYS:
         b = n - above                    # 突破日
         r["break_date"] = s["d"][b]
@@ -357,11 +398,67 @@ def tech(s):
     elif above == 0 and r["bias"] >= NEAR_PCT:
         r["type"] = "near"
     else:
-        return None
+        r["type"] = "other"
+        r["above"] = above or 99     # 不是剛突破;99 讓盤中程式不會誤判成近日突破
     return r
 
 
+def fundamentals():
+    """月營收 {代號: {"YYYY-MM": 元}} 與估值 {代號: [本益比, 淨值比, 殖利率]}。歷史營收第一次由研究資料帶入,之後每天用官方開放資料更新。"""
+    rev = json.loads(REV.read_text()) if REV.exists() else {}
+    if not rev:
+        for f in (ROOT / "cache_research" / "rev").glob("*.json"):
+            rev[f.stem] = {f"{y}-{m:02d}": v for y, m, v in json.loads(f.read_text())[-30:]}
+    same = diff = new = 0
+    for url in (f"{TWSE}/opendata/t187ap05_L", f"{TPEX}/mopsfin_t187ap05_O"):
+        try:
+            for r in http_json(url):
+                ym, code = str(r["資料年月"]).strip(), r["公司代號"].strip()
+                y, m = int(ym[:-2]) + 1911, ym[-2:]
+                h = rev.setdefault(code, {})
+                for k, col in ((f"{y}-{m}", "營業收入-當月營收"), (f"{y - 1}-{m}", "營業收入-去年當月營收")):
+                    v = num(r[col])
+                    if v is None:
+                        continue
+                    v *= 1000                                    # 官方單位是千元
+                    if h.get(k):
+                        same, diff = (same + 1, diff) if abs(v / h[k] - 1) < .02 else (same, diff + 1)
+                    else:
+                        new += 1
+                    h[k] = v
+        except (Refused, RuntimeError, KeyError, ValueError) as e:
+            log(f"月營收讀取失敗,沿用已有資料:{type(e).__name__} {e}")
+    log(f"月營收 {len(rev)} 檔;與既有資料相符 {same} 筆、不符 {diff} 筆、新增 {new} 筆")
+    if rev:
+        REV.parent.mkdir(exist_ok=True)
+        REV.write_text(json.dumps({c: dict(sorted(h.items())[-30:]) for c, h in rev.items()}, separators=(",", ":")))
+    per = {}
+    for url, kc, cols in ((f"{TWSE}/exchangeReport/BWIBBU_ALL", "Code", ("PEratio", "PBratio", "DividendYield")),
+                          (f"{TPEX}/tpex_mainboard_peratio_analysis", "SecuritiesCompanyCode", ("PriceEarningRatio", "PriceBookRatio", "YieldRatio"))):
+        try:
+            for r in http_json(url):
+                per[str(r[kc]).strip()] = [num(r[k]) or 0 for k in cols]
+        except (Refused, RuntimeError, KeyError) as e:
+            log(f"估值讀取失敗,略過:{type(e).__name__} {e}")
+    log(f"估值 {len(per)} 檔")
+    return rev, per
+
+
 WHO = {"Foreign_Investor": "f", "Investment_Trust": "t", "Dealer_self": "d", "Dealer_Hedging": "d", "Dealer": "d"}
+
+
+def revenue_yoy(rev, today):
+    """最新可用月營收的年增率 %。和回測相同:次月 11 日起才使用,超過約兩個月沒有更新就不用。"""
+    y, m, d = map(int, today.split("-"))
+    k = y * 12 + m - 1 - (1 if d >= 11 else 2)
+    out = {}
+    for c, h in rev.items():
+        for j in (k, k - 1):
+            now, base = h.get(f"{j // 12}-{j % 12 + 1:02d}"), h.get(f"{j // 12 - 1}-{j % 12 + 1:02d}")
+            if now is not None and base and base > 0:
+                out[c] = round((now / base - 1) * 100, 1)
+                break
+    return out
 
 
 def fetch_chips(all_codes, margin_codes, today):
@@ -528,7 +625,7 @@ def write_market(today, rows, cache, chip, inst_date):
 
 
 def main():
-    today, rows = wait_market()
+    today, rows, partial = wait_market()
     log(f"交易日 {today},普通股 {len(rows)} 檔")
     cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
     preflight(today)
@@ -544,18 +641,38 @@ def main():
         t = tech(s)
         if t:
             found[code] = t
-    # 突破的優先,其次成交金額大的
-    order = sorted(found, key=lambda c: (found[c]["type"] != "break", -found[c]["amt20"]))[:MAX_CANDIDATES]
-    log(f"掃描 {scanned} 檔,候選 {len(found)} 檔,列入 {len(order)} 檔")
+    log(f"掃描 {scanned} 檔")
     if scanned < 100:
         raise SystemExit(f"只成功掃描 {scanned} 檔,資料可能不完整,不更新網頁")
 
+    rev, per = fundamentals()
+    yoy = revenue_yoy(rev, today)
+    for c, t in found.items():
+        t["yoy"] = yoy.get(c)
+    in_list = lambda t: (t["type"] != "other" or t["hi"]
+                         or (t["yoy"] is not None and t["yoy"] >= 10 and t["hi_gap"] is not None and t["hi_gap"] >= -15))
+    order = [c for c in found if found[c]["amt20"] >= MIN_TODAY_AMOUNT and in_list(found[c])]
+    # 融資每檔要查一次,名額優先給創新高、剛突破的
+    order.sort(key=lambda c: (not found[c]["hi"], found[c]["type"] != "break", found[c]["type"] != "near", -found[c]["amt20"]))
+    log(f"候選 {len(order)} 檔:一年新高 {sum(bool(found[c]['hi']) for c in order)}、"
+        f"突破 200MA {sum(found[c]['type'] == 'break' for c in order)}、接近 200MA {sum(found[c]['type'] == 'near' for c in order)}")
+
     live = sorted((c for c in rows if c in cache and cache[c]["d"][-1] == today), key=lambda c: -rows[c]["amount"])
-    inst, margin = fetch_chips(live, order, today)
+    inst, margin = fetch_chips(live, order[:MAX_CANDIDATES], today)
     inst_date = max((d for net in inst.values() for d in net), default=None)
     margin_date = max((m[-1][0] for m in margin.values() if m), default=None)
     chip = {c: chips(inst.get(c), margin.get(c), cache[c], inst_date, margin_date) for c in live}
     bad = load_disposition(today)
+    ai, ai_info = {}, None
+    if inst_date == today:
+        try:
+            import score
+            ai, ai_info = score.rank(today, {c: cache[c] for c in live}, inst, rev, per)
+            log(f"AI 排名 {len(ai)} 檔,模型資料截至 {ai_info}")
+        except Exception as e:                       # AI 排名是附加資訊,失敗不影響選股
+            log(f"AI 排名略過:{type(e).__name__} {e}")
+    else:
+        log("當天法人資料還沒到齊,略過 AI 排名")
 
     stocks = []
     for code in order:
@@ -565,11 +682,12 @@ def main():
                     close=row["close"], chg=round((row["close"] / base - 1) * 100, 2) if base else None,
                     disposed=None if bad is None else code in bad, **found[code])
         item.update({k: x for k, x in chip.get(code, {}).items() if k in ("t_streak", "t5", "f5", "t5p", "f5p", "m5")})
+        item["ai"] = ai.get(code)
         stocks.append(item)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     write_market(today, rows, cache, chip, inst_date)
     OUT.write_text(json.dumps(dict(
-        date=today, inst_date=inst_date, margin_date=margin_date, scanned=scanned, total=len(rows),
+        date=today, inst_date=inst_date, margin_date=margin_date, partial=partial, ai_trained=ai_info, scanned=scanned, total=len(rows),
         generated=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M"),
         stocks=stocks), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     log(f"完成:{OUT}({len(stocks)} 檔)")

@@ -5,7 +5,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import update as u
 
 tmp = Path(tempfile.mkdtemp())
-u.CHIPS = tmp / "cache/c.json"
+u.CHIPS, u.REV, u.TWSE_DAY = tmp / "cache/c.json", tmp / "cache/r.json", tmp / "cache/t.json"
 u.CACHE, u.OUT, u.MARKET = tmp / "cache/p.json", tmp / "s.json", tmp / "m.json"
 days, d = [], dt.date(2026, 12, 25)
 while len(days) < 345:
@@ -45,6 +45,10 @@ def fake(url, headers=None):
         return [dict(Date=roc(days[t]), SecuritiesCompanyCode=c, Close=f"{q(c)[0]:.2f}", Change=f"{q(c)[1]:+.2f} ", TradingShares=f"{int(q(c)[2]):,}", TransactionAmount=str(int(q(c)[0]*q(c)[2]))) for c in O]
     if "punish" in url: return [{"Code": "1100", "DispositionPeriod": "115/12/20~116/01/05"}, {"Code": "1103", "DispositionPeriod": "115/11/01~115/11/14"}]
     if "disposal" in url: return []
+    if "t187ap05" in url:
+        return [{"資料年月": "11511", "公司代號": c, "營業收入-當月營收": "1,500", "營業收入-去年當月營收": "1000"} for c in (L if url.endswith("_L") else O)]
+    if "BWIBBU" in url: return [dict(Code=c, PEratio="12.5", PBratio="1.2", DividendYield="3") for c in L]
+    if "peratio" in url: return [dict(SecuritiesCompanyCode=c, PriceEarningRatio="N/A", PriceBookRatio="1.2", YieldRatio="3") for c in O]
     qs = dict(u.urllib.parse.parse_qsl(url.split("?")[1])); ds, c = qs["dataset"], qs.get("data_id")
     state["calls"].append((ds, c))
     if ds == "TaiwanStockTradingDate": return {"status": 200, "data": [{"date": x} for x in days]}
@@ -57,7 +61,8 @@ def fake(url, headers=None):
             if c == "1103" and i < N - 40: x /= .95
             if c == "1103" and i < N - 80: x *= 2; w /= 2
             return x, w
-        return {"status": 200, "data": [dict(date=days[i], close=raw(i)[0], Trading_Volume=raw(i)[1]) for i in range(t + 1)]}
+        return {"status": 200, "data": [dict(date=days[i], close=raw(i)[0], spread=raw(i)[0] - raw(i - 1)[0] if i else 0, Trading_Volume=raw(i)[1],
+                                             Trading_money=raw(i)[0] * raw(i)[1]) for i in range(t + 1) if days[i] >= qs["start_date"]]}
     if ds in u.EVENTS:
         kb, ka, _ = u.EVENTS[ds]
         ev = {"TaiwanStockDividendResult": (N - 40, 100, 95), "TaiwanStockSplitPrice": (N - 80, 200, 100)}.get(ds)
@@ -103,6 +108,12 @@ state["calls"] = []; u.main(); assert len(state["calls"]) < 12, len(state["calls
 c = ref; assert row["r5"] == round((c[-1] / c[-6] - 1) * 100, 2) and row["pre5"] == round((c[-2] / c[-7] - 1) * 100, 2)
 assert row["lag_r5"] == round((c[-6] / c[-11] - 1) * 100, 2) and row["f5p"] is not None and row["amt20"] == by["1100"]["amt20"]
 assert u.spearman([1, 2, 3, 4], [10, 20, 30, 40]) == 1 and u.spearman([1, 2, 3], [3, 2, 1]) == -1
+assert b["yoy"] == 50.0 and b["hi"][0] == [0, by["1100"]["vr"]] and b["hi"][-1] == [2, 3.0] and b["hi_gap"] == 0 and by["1101"]["hi"] == []
+assert json.loads(u.REV.read_text())["1100"] == {"2024-11": 1e6, "2025-11": 1.5e6} or json.loads(u.REV.read_text())["1100"]["2026-11"] == 1.5e6
+# 月營收 11 日才啟用
+h = {"1": {"2025-10": 100, "2026-10": 110, "2025-11": 100, "2026-11": 150}}
+assert u.revenue_yoy(h, "2026-12-10")["1"] == 10 and u.revenue_yoy(h, "2026-12-11")["1"] == 50 and u.revenue_yoy(h, "2027-01-05")["1"] == 50
+assert u.revenue_yoy(h, "2027-03-20") == {}
 # 用「只看當時已知資料」檢查:改動未來價格不能影響因子
 x = list(c); a = u.factors(x, data["1100"][1], N - 6); x[-1] *= 9; assert a == u.factors(x, data["1100"][1], N - 6)
 
@@ -116,18 +127,34 @@ u.dt = types.SimpleNamespace(datetime=Early, date=real.date, timedelta=real.time
 u.CHIPS.unlink(); u.main(); e = json.loads(u.OUT.read_text()); assert e["date"] == days[-1] and e["inst_date"] == days[-2] == e["margin_date"]
 u.dt = real
 
-# 上市、上櫃日期不同步:先等待,資料到齊後繼續
-import time as _t
-n, slept = [0], []
+# 證交所官方行情落後一天:改用 FinMind 補,結果要和官方資料相同;隔天官方更新後恢復完整
+full = u.wait_market(); assert full[2] is False
 def late(url, headers=None):
     r = fake(url)
-    if "STOCK_DAY_ALL" in url:
-        n[0] += 1
-        if n[0] < 3: r = [dict(x, Date="1151224") for x in r]
+    if "STOCK_DAY_ALL" in url: r = [dict(x, Date="1151224", ClosingPrice="1", Change="0") for x in r]
     return r
-u.http_json, sl, u.time.sleep = late, _t.sleep, slept.append
+u.http_json = late; state["calls"] = []
+day, rows, partial = u.wait_market()
+assert (day, partial) == (days[-1], True) and len(rows) == 150
+for c in rows:
+    if c != "1102": assert abs(rows[c]["close"] - full[1][c]["close"]) < .006 and abs(rows[c]["change"] - full[1][c]["change"]) < .006, c
+assert sum(ds == "TaiwanStockPrice" for ds, c in state["calls"]) == 75
+state["calls"] = []; u.wait_market(); assert not state["calls"]        # 補過的不重抓
+u.http_json = fake
+k = json.loads(u.CACHE.read_text()); k["1102"]["c"] = [x + 5 for x in k["1102"]["c"][:-1]] + k["1102"]["c"][-1:]   # 當晚漏掉除息
+state["calls"] = []; u.update_prices(k, full[1], days[-1])
+assert [c for ds, c in state["calls"] if ds == "TaiwanStockPrice"] == ["1102"]
+state["calls"] = []; u.update_prices(k, full[1], days[-1]); assert not [c for ds, c in state["calls"] if ds == "TaiwanStockPrice"]
+
+# 上櫃資料較舊:等待,時間到就停止
+import time as _t
+slept = []
+def otc_late(url, headers=None):
+    r = fake(url)
+    return [dict(x, Date="1151224") for x in r] if "daily_close" in url and len(slept) < 2 else r
+u.http_json, sl, u.time.sleep = otc_late, _t.sleep, slept.append
 os.environ["WAIT_MIN"] = "60"; assert u.wait_market()[0] == days[-1] and slept == [900, 900]
-os.environ["WAIT_MIN"] = "0"; n[0] = 0
+os.environ["WAIT_MIN"] = "0"; slept.clear()
 try: u.wait_market(); raise AssertionError
 except SystemExit: pass
 u.time.sleep, u.http_json = sl, fake
