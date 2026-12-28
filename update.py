@@ -355,6 +355,8 @@ def fetch_chips(all_codes, margin_codes, today):
     if st.get("today") != today or not st.get("final"):
         st = dict(today=today, final=final, inst={}, margin={})
     start = (dt.date.fromisoformat(today) - dt.timedelta(days=75)).isoformat()
+    # 晚上 9 點前,當天的籌碼可能只公布一部分股票,一律先不用,避免連買天數算錯
+    usable = lambda d: d < today or (final and d == today)
 
     def save():
         CHIPS.parent.mkdir(exist_ok=True)
@@ -370,7 +372,7 @@ def fetch_chips(all_codes, margin_codes, today):
                 if kind == "inst":
                     net = {}            # 日期: {f 外資, t 投信, d 自營商, x 三大法人合計} 買賣超股數
                     for r in finmind("TaiwanStockInstitutionalInvestorsBuySell", code, start):
-                        if r["date"] > today:
+                        if not usable(r["date"]):
                             continue
                         n = net.setdefault(r["date"], dict(f=0, t=0, d=0, x=0))
                         v = r["buy"] - r["sell"]
@@ -380,7 +382,7 @@ def fetch_chips(all_codes, margin_codes, today):
                     st["inst"][code] = net
                 else:
                     st["margin"][code] = sorted([r["date"], r["MarginPurchaseTodayBalance"]] for r in
-                                                finmind("TaiwanStockMarginPurchaseShortSale", code, start) if r["date"] <= today)[-8:]
+                                                finmind("TaiwanStockMarginPurchaseShortSale", code, start) if usable(r["date"]))[-8:]
             except RuntimeError as e:
                 log(f"  {code} 籌碼略過:{e}")
             if i % 50 == 0:

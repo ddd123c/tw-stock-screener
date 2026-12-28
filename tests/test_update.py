@@ -106,6 +106,16 @@ assert u.spearman([1, 2, 3, 4], [10, 20, 30, 40]) == 1 and u.spearman([1, 2, 3],
 # 用「只看當時已知資料」檢查:改動未來價格不能影響因子
 x = list(c); a = u.factors(x, data["1100"][1], N - 6); x[-1] *= 9; assert a == u.factors(x, data["1100"][1], N - 6)
 
+# 晚上 9 點前更新:當天籌碼不能使用
+real = u.dt
+class Early(real.datetime):
+    @classmethod
+    def now(cls, tz=None): return cls(2026, 12, 25, 18, 0, tzinfo=tz)
+import types
+u.dt = types.SimpleNamespace(datetime=Early, date=real.date, timedelta=real.timedelta, timezone=real.timezone)
+u.CHIPS.unlink(); u.main(); e = json.loads(u.OUT.read_text()); assert e["date"] == days[-1] and e["inst_date"] == days[-2] == e["margin_date"]
+u.dt = real
+
 # 被拒絕時必須立刻停止,不能逐檔重試
 n = [0]
 def refuse(url, headers=None):
