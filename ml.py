@@ -153,6 +153,13 @@ def run(X, make_all=None):
         out.append(item(name, *staggered(s, X, start, every), score=s))
     for name, P in preds.items():
         out.append(item(name, *staggered(P, X, start, H), P=P, kind="ml"))
+    # AI 當過濾器:規則選出的股票裡,只留下 AI 排名在當天前一半的
+    best = preds.get("兩個 AI 模型平均")
+    if best is not None:
+        half = np.array([q.rank_pct(x) for x in best]) >= .5
+        for name, s, every in rules:
+            f = np.where(half, s, np.nan)
+            out.append(item(name.replace("規則:", "AI 過濾:"), *staggered(f, X, start, every), kind="ml", score=f))
     return dict(date=dates[-1], start=dates[start], stocks=len(X["codes"]), features=len(names), models=out, importance=imp,
                 days=dates[start + 1:][::step], generated=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M"))
 
