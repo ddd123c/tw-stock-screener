@@ -1,0 +1,41 @@
+name: AI 模型測試
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: ml
+  cancel-in-progress: false
+
+jobs:
+  ml:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install "numpy>=2,<3" "lightgbm>=4,<5" "catboost>=1.2,<2" scikit-learn
+      - uses: actions/cache/restore@v5
+        with:
+          path: cache_research
+          key: research-none
+          restore-keys: research-
+      - run: python ml.py
+      - name: 儲存統計結果並更新網頁
+        run: |
+          git add -f site/data/ml.json
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "更新 AI 模型測試結果"
+          git pull --rebase origin main
+          git push
+          gh workflow run update.yml --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
