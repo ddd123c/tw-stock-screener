@@ -65,8 +65,8 @@ def fake(url, headers=None):
                                              Trading_money=raw(i)[0] * raw(i)[1]) for i in range(t + 1) if days[i] >= qs["start_date"]]}
     if ds in u.EVENTS:
         kb, ka, _ = u.EVENTS[ds]
-        ev = {"TaiwanStockDividendResult": (N - 40, 100, 95), "TaiwanStockSplitPrice": (N - 80, 200, 100)}.get(ds)
-        return {"status": 200, "data": [{"date": days[ev[0]], "stock_id": c, kb: ev[1], ka: ev[2]}] if c == "1103" and ev else []}
+        ev = {"TaiwanStockDividendResult": (N - 40, 100, 95), "TaiwanStockSplitPrice": (N - 80, 200, 100), "TaiwanStockParValueChange": (N - 80, 200, 100)}.get(ds)   # 同一次分割出現在兩份資料
+        return {"status": 200, "data": [{"date": days[ev[0]], "stock_id": "1103", kb: ev[1], ka: ev[2]}] if c in (None, "1103") and ev else []}
     if ds.startswith("TaiwanStockInst"):
         r = []
         for k, i in enumerate(range(t - 9, t + 1)):
@@ -167,4 +167,9 @@ def refuse(url, headers=None):
 u.http_json = refuse
 try: u.main(); raise SystemExit("應該要停止")
 except u.Refused: assert n[0] == 1
+# 第一次執行新版時,重抓被重複還原的股票,而且只重抓那一檔
+u.http_json = fake; k = json.loads(u.CACHE.read_text()); good = list(k["1103"]["c"])
+k["1103"]["c"] = [x / 2 for x in good[:-80]] + good[-80:]; (u.CACHE.parent / "split_fix").unlink()
+state["calls"] = []; u.update_prices(k, u.wait_market()[1], days[-1])
+assert [c for ds, c in state["calls"] if ds == "TaiwanStockPrice"] == ["1103"] and max(abs(a - b) for a, b in zip(k["1103"]["c"], good)) < .01
 print("全部通過")

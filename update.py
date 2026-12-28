@@ -8,6 +8,7 @@
 """
 import datetime as dt
 import json
+import math
 import os
 import ssl
 import sys
@@ -256,8 +257,15 @@ def event_rows(dataset, code, start):
     return _whole[dataset]
 
 
+def jumpy(c):
+    """還原後仍有單日超過 25% 的跳動(第一次修正重複還原時,用來找出要重抓的股票)。"""
+    return any(abs(b / a - 1) > 0.25 for a, b in zip(c, c[1:]))
+
+
 def apply_events(dataset, code, start, d, c, v):
-    """把事件日之前的股價乘上 參考價/前收盤價,成為還原股價。"""
+    """把事件日之前的股價乘上 參考價/前收盤價,成為還原股價。
+
+    同一次分割可能同時出現在「分割」與「面額變更」,所以減資、分割類事件只在能讓股價更連續時才套用。"""
     kb, ka, shares = EVENTS[dataset]
     for r in event_rows(dataset, code, start):
         if str(r.get("stock_id", code)) != code:
@@ -266,9 +274,16 @@ def apply_events(dataset, code, start, d, c, v):
         if not before or not after:
             continue
         f = after / before
-        for i, day in enumerate(d):
-            if day >= r["date"]:
-                break
+        n = sum(day < r["date"] for day in d)      # 事件日之前有幾天
+        if n == 0:
+            continue
+        if shares:
+            if n == len(d):                        # 今天才分割:由呼叫端用今日參考價對齊
+                continue
+            gap = math.log(c[n] / c[n - 1])
+            if abs(gap - math.log(f)) >= abs(gap):
+                continue
+        for i in range(n):
             c[i] *= f
             if shares:
                 v[i] /= f
@@ -292,6 +307,8 @@ def fetch_prices(code, row, today):
     if row["change"] is not None:    # 對齊今日參考價(今天剛好除權息時會自動還原)
         k = (row["close"] - row["change"]) / c[-1]
         c = [x * k for x in c]
+        if not 0.8 < k < 1.25:       # 今天剛好分割或減資,股數也要換算
+            v = [x / k for x in v]
     d.append(today); c.append(row["close"]); v.append(row["vol"])
     return dict(d=d, c=[round(x, 4) for x in c], v=v)
 
@@ -309,8 +326,13 @@ def update_prices(cache, rows, today):
     days = [r["date"] for r in finmind("TaiwanStockTradingDate", None, "2020-01-01") if r["date"] < today]
     prev = max(days) if days else None
     todo = []
+    mark = CACHE.parent / "split_fix"
+    fix = not mark.exists()
     for code, row in rows.items():
         s = cache.get(code)
+        if fix and s and jumpy(s["c"]):
+            todo.append(code)
+            continue
         if s is None:
             if row["amount"] >= MIN_TODAY_AMOUNT:
                 todo.append(code)
@@ -345,6 +367,7 @@ def update_prices(cache, rows, today):
             log(f"  {i}/{len(todo)}")
             save_cache(cache)
     save_cache(cache)
+    mark.write_text("")
 
 
 def save_cache(cache):

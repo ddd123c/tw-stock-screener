@@ -463,6 +463,13 @@ def analyse(X, uni, left):
 
 def main():
     uni = universe()
+    mark = R / "split_fix"
+    if not mark.exists():                # 修正重複還原前抓的股票,有異常跳動的重抓
+        bad = [c for c in uni["codes"] if (p := load("px", c)) and u.jumpy(p["c"])]
+        for c in bad:
+            (R / "px" / f"{c}.json").unlink()
+        mark.write_text("")
+        u.log(f"重抓股價異常的 {len(bad)} 檔")
     left = fetch_all(uni)
     u.log("還缺:", left)
     if not left.get("px"):
