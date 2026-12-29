@@ -6,6 +6,7 @@ import update as u
 
 tmp = Path(tempfile.mkdtemp())
 u.CHIPS, u.REV, u.TWSE_DAY = tmp / "cache/c.json", tmp / "cache/r.json", tmp / "cache/t.json"
+u.PER = tmp / "cache/per.json"
 u.CACHE, u.OUT, u.MARKET = tmp / "cache/p.json", tmp / "s.json", tmp / "m.json"
 days, d = [], dt.date(2026, 12, 25)
 while len(days) < 345:
@@ -122,6 +123,13 @@ assert row["lag_r5"] == round((c[-6] / c[-11] - 1) * 100, 2) and row["f5p"] is n
 assert u.spearman([1, 2, 3, 4], [10, 20, 30, 40]) == 1 and u.spearman([1, 2, 3], [3, 2, 1]) == -1
 assert b["yoy"] == 50.0 and b["hi"][0] == [0, by["1100"]["vr"]] and b["hi"][-1] == [2, 3.0] and b["hi_gap"] == 0 and by["1101"]["hi"] == []
 assert json.loads(u.REV.read_text())["1100"] == {"2024-11": 1e6, "2025-11": 1.5e6} or json.loads(u.REV.read_text())["1100"]["2026-11"] == 1.5e6
+# 估值來源連不上時沿用前一次
+_h, _p = u.http_json, json.loads(u.PER.read_text())
+assert _p
+def _down(url): raise RuntimeError("down")
+u.http_json = _down
+assert u.fundamentals()[1] == _p
+u.http_json = _h
 # 月營收 11 日才啟用
 h = {"1": {"2025-10": 100, "2026-10": 110, "2025-11": 100, "2026-11": 150}}
 assert u.revenue_yoy(h, "2026-12-10")["1"] == 10 and u.revenue_yoy(h, "2026-12-11")["1"] == 50 and u.revenue_yoy(h, "2027-01-05")["1"] == 50

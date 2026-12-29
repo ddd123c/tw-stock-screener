@@ -23,6 +23,7 @@ ROOT = Path(__file__).parent
 CACHE = ROOT / "cache" / "prices.json"
 CHIPS = ROOT / "cache" / "chips.json"
 REV = ROOT / "cache" / "revenue.json"
+PER = REV.with_name("per.json")   # 估值備份,來源連不上時沿用
 TWSE_DAY = ROOT / "cache" / "twse_day.json"
 OUT = ROOT / "site" / "data" / "screen.json"
 MARKET = ROOT / "site" / "data" / "market.json"
@@ -456,14 +457,17 @@ def fundamentals():
     if rev:
         REV.parent.mkdir(exist_ok=True)
         REV.write_text(json.dumps({c: dict(sorted(h.items())[-30:]) for c, h in rev.items()}, separators=(",", ":")))
-    per = {}
+    per = json.loads(PER.read_text()) if PER.exists() else {}
     for url, kc, cols in ((f"{TWSE}/exchangeReport/BWIBBU_ALL", "Code", ("PEratio", "PBratio", "DividendYield")),
                           (f"{TPEX}/tpex_mainboard_peratio_analysis", "SecuritiesCompanyCode", ("PriceEarningRatio", "PriceBookRatio", "YieldRatio"))):
         try:
             for r in http_json(url):
                 per[str(r[kc]).strip()] = [num(r[k]) or 0 for k in cols]
         except (Refused, RuntimeError, KeyError) as e:
-            log(f"估值讀取失敗,略過:{type(e).__name__} {e}")
+            log(f"估值讀取失敗,沿用前一次:{type(e).__name__} {e}")
+    if per:
+        PER.parent.mkdir(exist_ok=True)
+        PER.write_text(json.dumps(per, separators=(",", ":")))
     log(f"估值 {len(per)} 檔")
     return rev, per
 
