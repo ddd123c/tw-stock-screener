@@ -7,6 +7,7 @@
 只用 Python 標準函式庫,不需要安裝套件。
 """
 import datetime as dt
+import http.client
 import json
 import math
 import os
@@ -84,7 +85,7 @@ def _ssl():
 
 def http_json(url, headers=None):
     req = urllib.request.Request(url, headers={"User-Agent": "tw-stock-screener", "Accept": "application/json", **(headers or {})})
-    for attempt in range(4):
+    for attempt in range(6):
         try:
             with urllib.request.urlopen(req, timeout=60, context=_ssl()) as r:
                 return json.loads(r.read().decode("utf-8-sig"))
@@ -94,7 +95,7 @@ def http_json(url, headers=None):
             if 400 <= e.code < 500 and e.code != 429:
                 raise Refused(f"HTTP {e.code} {_msg(e)}") from None
             err = e
-        except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError, ValueError) as e:
             err = e
         time.sleep(5 * (attempt + 1))
     raise RuntimeError(f"連線失敗:{url.split('?')[0]}({err})")

@@ -76,6 +76,18 @@ def fake(url, headers=None):
         return {"status": 200, "data": r}
     return {"status": 200, "data": [dict(date=days[i], MarginPurchaseTodayBalance=1000 - (i - t + 9) * 10) for i in range(t - 9, t + 1)]}
 
+# 傳輸中斷要自動重試
+import http.client, io
+tries, real_open, real_sleep = [], u.urllib.request.urlopen, u.time.sleep
+class Cut(io.BytesIO):
+    def read(self, *a):
+        if len(tries) < 3: raise http.client.IncompleteRead(b"x", 9)
+        return b'[1]'
+u.urllib.request.urlopen = lambda *a, **k: (tries.append(1), Cut())[1]
+u.time.sleep = lambda s: None
+assert u.http_json("https://example.com") == [1] and len(tries) == 3
+u.urllib.request.urlopen, u.time.sleep = real_open, real_sleep
+
 u.http_json = fake
 state["t"] = N - 2; u.main()
 out = json.loads(u.OUT.read_text()); by = {s["code"]: s for s in out["stocks"]}
