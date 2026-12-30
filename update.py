@@ -27,6 +27,7 @@ PER = REV.with_name("per.json")   # 估值備份,來源連不上時沿用
 TWSE_DAY = ROOT / "cache" / "twse_day.json"
 OUT = ROOT / "site" / "data" / "screen.json"
 MARKET = ROOT / "site" / "data" / "market.json"
+PICKS = ROOT / "site" / "data" / "picks.json"     # 每個回測策略、因子目前符合的股票
 
 TWSE = "https://openapi.twse.com.tw/v1"
 TPEX = "https://www.tpex.org.tw/openapi/v1"
@@ -692,15 +693,25 @@ def main():
     chip = {c: chips(inst.get(c), margin.get(c), cache[c], inst_date, margin_date) for c in live}
     bad = load_disposition(today)
     ai, ai_info = {}, None
-    if inst_date == today:
-        try:
-            import score
-            ai, ai_info = score.rank(today, {c: cache[c] for c in live}, inst, rev, per)
-            log(f"AI 排名 {len(ai)} 檔,模型資料截至 {ai_info}")
-        except Exception as e:                       # AI 排名是附加資訊,失敗不影響選股
-            log(f"AI 排名略過:{type(e).__name__} {e}")
-    else:
-        log("當天法人資料還沒到齊,略過 AI 排名")
+    match = dict(strategies={}, factors={})
+    try:                                             # AI 排名和策略名單是附加資訊,失敗不影響選股
+        import score
+        full = inst_date == today
+        X, F = score.build(today, {c: cache[c] for c in live}, inst, rev, per, ("inst", "rev", "per") if full else ("rev", "per"))
+        each = None
+        if full:
+            try:
+                ai, ai_info, each = score.rank(X, F)
+                log(f"AI 排名 {len(ai)} 檔,模型資料截至 {ai_info}")
+            except Exception as e:
+                log(f"AI 排名略過:{type(e).__name__} {e}")
+        else:
+            log("當天法人資料還沒到齊,略過 AI 排名和法人策略")
+        match = score.picks(X, F, json.loads((ROOT / "site" / "data" / "research.json").read_text(encoding="utf-8")), each)
+        for k, v in match["strategies"].items():
+            log(f"策略 {k}:{v['n']} 檔", [f"{c}{rows[c]['name']} {x}" for c, x in v["top"][:4]])
+    except Exception as e:
+        log(f"策略名單略過:{type(e).__name__} {e}")
 
     stocks = []
     for code in order:
@@ -714,6 +725,8 @@ def main():
         stocks.append(item)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     write_market(today, rows, cache, chip, inst_date)
+    PICKS.write_text(json.dumps(dict(date=today, inst_date=inst_date, ai=ai, disposed=None if bad is None else sorted(set(bad) & set(rows)), **match),
+                                ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     OUT.write_text(json.dumps(dict(
         date=today, inst_date=inst_date, margin_date=margin_date, partial=partial, ai_trained=ai_info, scanned=scanned, total=len(rows),
         generated=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M"),

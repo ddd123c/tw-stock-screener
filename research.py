@@ -380,6 +380,40 @@ def perf(eq):
                 sharpe=round(float(r.mean() / r.std() * 245 ** .5), 2) if r.std() > 0 else 0)
 
 
+def combine(ok, used, total, count):
+    return np.where(ok & (count >= max(1, len(used) * .6)), total / np.maximum(count, 1), np.nan)
+
+
+# 每個策略的排序依據(名稱, 單位),網頁列出符合的股票時使用
+SORT = {"200MA 突破 + 爆量": ("量能倍數", "x"), "創一年新高 + 爆量": ("量能倍數", "x"), "半年動能前 20 名": ("半年動能", "%"),
+        "200MA 突破 + 爆量 + 投信買超": ("量能倍數", "x"), "投信連買 3 天 + 站上 60MA": ("投信 5 日買超占量", "%"),
+        "營收年增 20% 以上 + 接近一年新高": ("月營收年增", "%"), "月營收創一年新高": ("比前 12 個月最高多", "%"), "多因子綜合": ("綜合分數", "p")}
+
+
+def rules(X, F, composite=None):
+    """回測和每日名單共用的策略定義:[(名稱, 分數(NaN = 不符合), 幾天換一次股)]。"""
+    C, V, ok = X["C"], X["V"], X["ok"]
+    m200, m60 = roll(C, 200), roll(C, 60)
+    vr = V / lag(roll(V, 20), 1)
+    pick = lambda cond, s: np.where(cond & ok & np.isfinite(s), s, np.nan)
+    with np.errstate(all="ignore"):
+        below = lag(roll((C <= m200).astype(float), 20), 1) >= .75
+        brk = (C > m200) & (lag(C, 1) <= lag(m200, 1)) & below & (vr >= 1.5)
+        prev_hi = lag(rmax(C, 240), 1)
+        S = [("200MA 突破 + 爆量", pick(brk, vr), 1), ("創一年新高 + 爆量", pick((C > prev_hi) & (vr >= 1.5), vr), 1),
+             ("半年動能前 20 名", F["半年動能(略過近月)"][1], HOLD)]
+        if "F" in X:
+            t5 = roll(X["T"], 5) / roll(V, 5)
+            S += [("200MA 突破 + 爆量 + 投信買超", pick(brk & (t5 > 0), vr), 1),
+                  ("投信連買 3 天 + 站上 60MA", pick((streak(X["T"]) >= 3) & (C > m60), t5), 1)]
+        if "YOY" in X:
+            S.append(("營收年增 20% 以上 + 接近一年新高", pick((X["YOY"] >= .2) & (C >= .9 * rmax(C, 240)), X["YOY"]), HOLD))
+            S.append(("月營收創一年新高", pick(X["RHI"] > 0, X["RHI"]), HOLD))
+        if composite is not None:
+            S.append(("多因子綜合", composite, HOLD))
+    return S
+
+
 def analyse(X, uni, left):
     T, dates = len(X["dates"]), X["dates"]
     F = factors(X)
@@ -411,25 +445,9 @@ def analyse(X, uni, left):
             ok = ~np.isnan(p)
             composite[ok] += (p if t_is > 0 else 1 - p)[ok]
             count[ok] += 1
-    C, V, ok = X["C"], X["V"], X["ok"]
-    m200, m60 = roll(C, 200), roll(C, 60)
-    vr = V / lag(roll(V, 20), 1)
-    pick = lambda cond, s: np.where(cond & ok & np.isfinite(s), s, np.nan)
-    with np.errstate(all="ignore"):
-        below = lag(roll((C <= m200).astype(float), 20), 1) >= .75
-        brk = (C > m200) & (lag(C, 1) <= lag(m200, 1)) & below & (vr >= 1.5)
-        prev_hi = lag(rmax(C, 240), 1)
-        S = [("200MA 突破 + 爆量", pick(brk, vr), 1), ("創一年新高 + 爆量", pick((C > prev_hi) & (vr >= 1.5), vr), 1),
-             ("半年動能前 20 名", F["半年動能(略過近月)"][1], HOLD)]
-        if "F" in X:
-            t5 = roll(X["T"], 5) / roll(V, 5)
-            S += [("200MA 突破 + 爆量 + 投信買超", pick(brk & (t5 > 0), vr), 1),
-                  ("投信連買 3 天 + 站上 60MA", pick((streak(X["T"]) >= 3) & (C > m60), t5), 1)]
-        if "YOY" in X:
-            S.append(("營收年增 20% 以上 + 接近一年新高", pick((X["YOY"] >= .2) & (C >= .9 * rmax(C, 240)), X["YOY"]), HOLD))
-            S.append(("月營收創一年新高", pick(X["RHI"] > 0, X["RHI"]), HOLD))
-        if used:
-            S.append(("多因子綜合", np.where(ok & (count >= max(1, len(used) * .6)), composite / np.maximum(count, 1), np.nan), HOLD))
+    ok = X["ok"]
+    S = rules(X, F, combine(ok, used, composite, count) if used else None)
+    C = X["C"]
     # 比較基準:所有符合流動性條件的股票,每天等權重,不計成本
     r = C[1:] / C[:-1] - 1
     ret = np.array([np.nanmean(np.where(ok[i], r[i], np.nan)) if ok[i].any() else 0 for i in range(len(r))])

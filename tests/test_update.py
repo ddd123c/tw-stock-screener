@@ -7,7 +7,7 @@ import update as u
 tmp = Path(tempfile.mkdtemp())
 u.CHIPS, u.REV, u.TWSE_DAY = tmp / "cache/c.json", tmp / "cache/r.json", tmp / "cache/t.json"
 u.PER = tmp / "cache/per.json"
-u.CACHE, u.OUT, u.MARKET = tmp / "cache/p.json", tmp / "s.json", tmp / "m.json"
+u.CACHE, u.OUT, u.MARKET, u.PICKS = tmp / "cache/p.json", tmp / "s.json", tmp / "m.json", tmp / "k.json"
 days, d = [], dt.date(2026, 12, 25)
 while len(days) < 345:
     if d.weekday() < 5: days.append(d.isoformat())
