@@ -386,7 +386,7 @@ def combine(ok, used, total, count):
 
 # 每個策略的排序依據(名稱, 單位),網頁列出符合的股票時使用
 SORT = {"200MA 突破 + 爆量": ("量能倍數", "x"), "創一年新高 + 爆量": ("量能倍數", "x"), "半年動能前 20 名": ("半年動能", "%"),
-        "區間整理後紅 K 突破": ("量能倍數", "x"),
+        "區間整理後紅 K 突破": ("量能倍數", "x"), "跌深打底後第一根紅 K": ("量能倍數", "x"),
         "200MA 突破 + 爆量 + 投信買超": ("量能倍數", "x"), "投信連買 3 天 + 站上 60MA": ("投信 5 日買超占量", "%"),
         "營收年增 20% 以上 + 接近一年新高": ("月營收年增", "%"), "月營收創一年新高": ("比前 12 個月最高多", "%"), "多因子綜合": ("綜合分數", "p")}
 
@@ -397,6 +397,14 @@ def box(X, n=40, width=.15, body=.03, vol=1.5):
     top, low = lag(rmax(C, n), 1), -lag(rmax(-C, n), 1)
     full = ~np.isnan(lag(C, n))
     return full & (top / low - 1 <= width) & (C > top) & (C / O - 1 >= body) & (V / lag(roll(V, 20), 1) >= vol)
+
+
+def launch(X, n=10, width=.15, drop=.15, body=.03, vol=1.5):
+    """跌深打底後第一根紅 K:前 60 天從高點跌過 drop,最近 n 天沒有再破底、在小區間整理,當天放量紅 K 突破。
+    這類股票整理時量很小,所以流動性看當天成交額,不看 20 日平均。"""
+    C = X["C"]
+    hi, lo, base = lag(rmax(C, 60), 1), -lag(rmax(-C, 60), 1), -lag(rmax(-C, n), 1)
+    return box(X, n, width, body, vol) & (lo / hi - 1 <= -drop) & (base > lo) & (X["A"] >= MIN_AMT) & ~np.isnan(lag(C, 60))
 
 
 def rules(X, F, composite=None):
@@ -410,6 +418,7 @@ def rules(X, F, composite=None):
         brk = (C > m200) & (lag(C, 1) <= lag(m200, 1)) & below & (vr >= 1.5)
         prev_hi = lag(rmax(C, 240), 1)
         S = [("200MA 突破 + 爆量", pick(brk, vr), 1), ("創一年新高 + 爆量", pick((C > prev_hi) & (vr >= 1.5), vr), 1),
+             ("跌深打底後第一根紅 K", np.where(launch(X) & np.isfinite(vr), vr, np.nan), 1),
              ("區間整理後紅 K 突破", pick(box(X), vr), 1),
              ("半年動能前 20 名", F["半年動能(略過近月)"][1], HOLD)]
         if "F" in X:
@@ -495,8 +504,8 @@ def box_study(X):
     split = t0 + int((T - t0) * .6)
     vr = X["V"] / lag(roll(X["V"], 20), 1)
     t5 = roll(X["T"], 5) if "T" in X else None
-    def show(name, cond):
-        s = np.where(cond & X["ok"] & np.isfinite(vr), vr, np.nan)
+    def show(name, cond, ok=X["ok"]):
+        s = np.where(cond & ok & np.isfinite(vr), vr, np.nan)
         a, b = signal_edge(s, X, t0, T), signal_edge(s, X, split, T)
         u.log(f"  {name}:全期超額 {a[0]}({a[1]} 次)、驗收期 {b[0]}({b[1]} 次)")
     u.log("區間整理後紅 K,訊號後 20 日平均超額 %(未扣成本):")
@@ -511,6 +520,23 @@ def box_study(X):
             show("40 天 15% + 投信 5 日買超", box(X) & (t5 > 0))
         if "YOY" in X:
             show("40 天 15% + 營收年增 20%", box(X) & (X["YOY"] >= .2))
+        L = lambda name, cond: show("打底 " + name, cond, True)
+        for n in (10, 15, 20):
+            for w in (.10, .15, .20):
+                L(f"{n} 天、區間 {w:.0%}", launch(X, n, w))
+        L("10 天 15%,先跌 25%", launch(X, drop=.25))
+        L("10 天 15%,量 2.5 倍", launch(X, vol=2.5))
+        L("10 天 15%,紅 K 5%", launch(X, body=.05))
+        L("10 天 15%,20 日均額 2 千萬以上", launch(X) & X["ok"])
+        L("10 天 15%,站上 60MA", launch(X) & (X["C"] > roll(X["C"], 60)))
+        if t5 is not None:
+            L("10 天 15% + 投信 5 日買超", launch(X) & (t5 > 0))
+            L("10 天 15% + 外資 5 日買超", launch(X) & (roll(X["F"], 5) > 0))
+        if "YOY" in X:
+            L("10 天 15% + 營收年增 20%", launch(X) & (X["YOY"] >= .2))
+        if "5288" in X["codes"]:                             # 使用者給的例子:確認規則抓得到
+            i = X["codes"].index("5288")
+            u.log("  5288 出現訊號的日子:", [X["dates"][t] for t in np.flatnonzero(launch(X)[:, i])])
         show("40 天 15% + 站上 200MA", box(X) & (X["C"] > roll(X["C"], 200)))
 
 

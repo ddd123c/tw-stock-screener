@@ -415,10 +415,13 @@ def tech(s, open_ratio=None):
     # 近 5 天內創一年新高(收盤高於之前 240 天的最高收盤)的日子與當天量能倍數
     r["hi"] = [[a, round(vr(last - a), 2)] for a in range(5) if last - a >= 240 and c[last - a] > max(c[last - a - 240:last - a])]
     r["hi_gap"] = round((c[last] / max(c[-240:]) - 1) * 100, 1) if n >= 240 else None
-    # 當天是紅 K,而且收盤突破之前 20 / 40 / 60 天的收盤區間:記下 [天數, 區間高低差 %]
+    # 當天是紅 K,而且收盤突破之前 10 / 20 / 40 / 60 天的收盤區間:記下 [天數, 區間高低差 %]
     if open_ratio and 1 / open_ratio - 1 >= .01:
         r["body"] = round((1 / open_ratio - 1) * 100, 1)
-        r["box"] = [[k, round((max(w) / min(w) - 1) * 100, 1)] for k in (20, 40, 60) if c[last] > max(w := c[last - k:last])]
+        r["box"] = [[k, round((max(w) / min(w) - 1) * 100, 1)] for k in (10, 20, 40, 60) if c[last] > max(w := c[last - k:last])]
+        w = c[last - 60:last]
+        if min(w[-10:]) > min(w):               # 最近 10 天沒有再破底:記下前 60 天從高點到低點跌了幾 %
+            r["drop"] = round((1 - min(w) / max(w)) * 100, 1)
     if 0 < above <= MAX_ABOVE_DAYS:
         b = n - above                    # 突破日
         r["break_date"] = s["d"][b]
