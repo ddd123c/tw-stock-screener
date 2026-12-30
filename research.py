@@ -532,7 +532,7 @@ def box_study(X):
         L("10 天 15%,先跌 15%", launch(X, drop=.15))
         L("10 天 15%,先跌 25%", launch(X, drop=.25))
         r = X["C"][1:] / X["C"][:-1] - 1                     # 大盤(全部股票平均)最近 60 天是否跌過 8%
-        m = np.cumprod(np.r_[1, [np.nanmean(np.where(X["ok"][i], r[i], np.nan)) if X["ok"][i].any() else 0 for i in range(len(r))]])[:, None]
+        m = np.cumprod(1 + np.r_[0, [np.nan_to_num(np.nanmean(np.where(X["ok"][i], r[i], np.nan))) if X["ok"][i].any() else 0 for i in range(len(r))]])[:, None]
         weak = np.array([m[max(0, t - 60):t + 1].min() / m[max(0, t - 60):t + 1].max() - 1 <= -.08 for t in range(T)])[:, None]
         L("10 天 15%,大盤 60 天內跌過 8%", launch(X) & weak)
         L("10 天 15%,大盤 60 天內沒跌過 8%", launch(X) & ~weak)
@@ -551,6 +551,57 @@ def box_study(X):
         show("40 天 15% + 站上 200MA", box(X) & (X["C"] > roll(X["C"], 200)))
 
 
+def exit_study(X):
+    """起漲第一根搭配不同條件和出場方式。每筆都扣來回成本,並和同一段期間的全部股票平均比較(只寫進執行紀錄)。"""
+    O, C, V, ok = X["O"], X["C"], X["V"], X["ok"]
+    T, N = C.shape
+    t0 = 240
+    split = t0 + int((T - t0) * .6)
+    with np.errstate(all="ignore"):
+        r = O[1:] / O[:-1] - 1                               # 開盤到開盤,和進出場時點一致
+        m = np.cumprod(1 + np.r_[0, [np.nan_to_num(np.nanmean(np.where(ok[i], r[i], np.nan))) if ok[i].any() else 0 for i in range(T - 1)]])
+        m20, hi = roll(C, 20), rmax(C, 240)
+        L = launch(X)
+        yoy = X["YOY"] >= .2 if "YOY" in X else np.zeros_like(L)
+        inst = (roll(X["F"], 5) > 0) | (roll(X["T"], 5) > 0) if "F" in X else np.zeros_like(L)
+        near = C >= .9 * hi
+        conds = {"起漲第一根": L, "+營收年增20%": L & yoy, "+離一年高點10%內": L & near, "+創一年新高": L & (C > lag(hi, 1)),
+                 "+外資或投信5日買超": L & inst, "+營收+近高點": L & yoy & near, "+營收+近高點+法人": L & yoy & near & inst,
+                 "+營收+法人": L & yoy & inst, "對照:創一年新高+爆量": ok & (C > lag(hi, 1)) & (V / lag(roll(V, 20), 1) >= 1.5),
+                 "對照:隨機進場": ok & (np.random.default_rng(1).random(C.shape) < .02)}
+    u.log("起漲第一根的出場比較(每筆淨報酬 %;超額 = 減掉同期全部股票平均):")
+    for name, cond in conds.items():
+        for how in ("固定20天", "跌破20日線", "跌破20日線或虧8%"):
+            out = []
+            for t, n in zip(*np.nonzero(cond)):
+                if t < t0 or t + 2 >= T or np.isnan(O[t + 1, n]) or V[t + 1, n] == 0 or O[t + 1, n] >= C[t, n] * 1.095:
+                    continue
+                e, last = t + 1, min(t + 1 + (20 if how == "固定20天" else 60), T - 1)
+                x = last
+                if how != "固定20天":
+                    for k in range(e, last):
+                        if C[k, n] < m20[k, n] or ("8%" in how and C[k, n] < O[e, n] * .92):
+                            x = k + 1
+                            break
+                if how == "固定20天" and T - 1 - e < 20:
+                    continue
+                px = O[x, n]
+                if np.isnan(px):                             # 途中下市:用最後一次收盤價計算
+                    z = C[e:x, n]
+                    px = z[~np.isnan(z)][-1]
+                ret = px / O[e, n] * (1 - BUY) * (1 - SELL) - 1
+                out.append((t, ret, ret - (m[x] / m[e] - 1), x - e))
+            if len(out) < 30:
+                u.log(f"  {name}|{how}:只有 {len(out)} 筆")
+                continue
+            a = np.array(out)
+            q = a[a[:, 0] >= split]
+            ys = {y: round(float(a[[X["dates"][int(t)][:4] == y for t in a[:, 0]], 2].mean()) * 100, 1) for y in sorted({X["dates"][int(t)][:4] for t in a[:, 0]})}
+            u.log(f"  {name}|{how}:{len(a)} 筆 勝率 {np.mean(a[:, 1] > 0):.0%} 平均 {a[:, 1].mean() * 100:.2f} 中位 {np.median(a[:, 1]) * 100:.2f} "
+                  f"賺30%以上 {np.mean(a[:, 1] >= .3):.1%} 虧15%以上 {np.mean(a[:, 1] <= -.15):.1%} 抱 {a[:, 3].mean():.0f} 天 "
+                  f"超額 {a[:, 2].mean() * 100:.2f} 驗收 {q[:, 2].mean() * 100 if len(q) else float('nan'):.2f}({len(q)} 筆) 各年 {ys}")
+
+
 def main():
     uni = universe()
     mark = R / "split_fix"
@@ -566,6 +617,7 @@ def main():
         X = build(uni["codes"], ready=[k for k in ("inst", "rev", "per") if left.get(k) == 0])
         out = analyse(X, uni, left)
         box_study(X)
+        exit_study(X)
         OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         for f in out["factors"]:
             u.log(f"{f['name']:<16} IC20 {f['ic20']} t {f['t20']} 驗收 {f['oos_ic']}")

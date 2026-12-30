@@ -53,4 +53,8 @@ assert f["投信 20 日買超占量"]["t5"] > 5 or f["投信 5 日買超占量"]
 assert abs(f["外資 5 日買超占量"]["t5"]) < 3
 import json; json.dumps(out, allow_nan=False)
 assert len(out["strategies"]) >= 6 and all(len(x["curve"]) == len(out["days"]) for x in out["strategies"])
+q.launch = lambda X, **k: X["ok"] & (np.random.default_rng(2).random(X["C"].shape) < .05)
+logs = []; q.u.log = lambda *a: logs.append(" ".join(map(str, a))); q.exit_study(X)
+assert len([l for l in logs if "超額" in l and "驗收" in l]) >= 9, logs
+print(logs[1]); print(logs[-1][:300])
 print("研究程式全部通過", {x["name"]: x["all"]["cagr"] for x in out["strategies"]}, out["used"])
