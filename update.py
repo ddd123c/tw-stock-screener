@@ -147,10 +147,10 @@ def load_market():
 
     rows, dates = {}, {}
     specs = [
-        ("上市", f"{TWSE}/exchangeReport/STOCK_DAY_ALL", "Code", "ClosingPrice", "TradeVolume", "TradeValue"),
-        ("上櫃", f"{TPEX}/tpex_mainboard_daily_close_quotes", "SecuritiesCompanyCode", "Close", "TradingShares", "TransactionAmount"),
+        ("上市", f"{TWSE}/exchangeReport/STOCK_DAY_ALL", "Code", "ClosingPrice", "TradeVolume", "TradeValue", "OpeningPrice"),
+        ("上櫃", f"{TPEX}/tpex_mainboard_daily_close_quotes", "SecuritiesCompanyCode", "Close", "TradingShares", "TransactionAmount", "Open"),
     ]
-    for market, url, kc, kp, kv, ka in specs:
+    for market, url, kc, kp, kv, ka, ko in specs:
         for r in http_json(url):
             code = str(r[kc]).strip()
             if code not in comp or comp[code][0] != market:
@@ -161,7 +161,7 @@ def load_market():
                 continue
             rows[code] = dict(market=market, name=comp[code][1],
                               industry=INDUSTRY.get(comp[code][2].zfill(2), "其他"),
-                              close=close, change=num(r["Change"]),
+                              close=close, change=num(r["Change"]), open=num(r.get(ko)) or None,
                               vol=num(r[kv]) or 0, amount=num(r[ka]) or 0)
     if len(dates) < 2 or dates["上市"] > dates["上櫃"]:
         raise NotReady(f"上市與上櫃的資料日期不一致:{dates}")
@@ -188,16 +188,17 @@ def twse_from_finmind(today, rows):
             if i == 20 and not st["px"] and not r:
                 raise NotReady(f"FinMind 也還沒有 {today} 的上市行情")
             if r:
-                st["px"][c] = [r[0]["close"], r[0]["spread"], r[0]["Trading_Volume"], r[0]["Trading_money"]]
+                st["px"][c] = [r[0]["close"], r[0]["spread"], r[0]["Trading_Volume"], r[0]["Trading_money"], r[0].get("open")]
             if i % 100 == 0:
                 log(f"  {i}/{len(todo)}")
     finally:
         TWSE_DAY.parent.mkdir(exist_ok=True)
         TWSE_DAY.write_text(json.dumps(st, separators=(",", ":")))
     out = {c: r for c, r in rows.items() if r["market"] != "上市"}
-    for c, (close, chg, vol, amt) in st["px"].items():
+    for c, (close, chg, vol, amt, *op) in st["px"].items():
         if c in old:
-            out[c] = dict(old[c], close=float(close), change=float(chg), vol=float(vol), amount=float(amt))
+            out[c] = dict(old[c], close=float(close), change=float(chg), vol=float(vol), amount=float(amt),
+                          open=(op or [None])[0] or None)
     return out
 
 
@@ -381,7 +382,7 @@ def save_cache(cache):
 
 
 # ---------- 指標 ----------
-def tech(s):
+def tech(s, open_ratio=None):
     c, v = s["c"], s["v"]
     n = len(c)
     if n < MA + SPARK:
@@ -414,6 +415,10 @@ def tech(s):
     # 近 5 天內創一年新高(收盤高於之前 240 天的最高收盤)的日子與當天量能倍數
     r["hi"] = [[a, round(vr(last - a), 2)] for a in range(5) if last - a >= 240 and c[last - a] > max(c[last - a - 240:last - a])]
     r["hi_gap"] = round((c[last] / max(c[-240:]) - 1) * 100, 1) if n >= 240 else None
+    # 當天是紅 K,而且收盤突破之前 20 / 40 / 60 天的收盤區間:記下 [天數, 區間高低差 %]
+    if open_ratio and 1 / open_ratio - 1 >= .01:
+        r["body"] = round((1 / open_ratio - 1) * 100, 1)
+        r["box"] = [[k, round((max(w) / min(w) - 1) * 100, 1)] for k in (20, 40, 60) if c[last] > max(w := c[last - k:last])]
     if 0 < above <= MAX_ABOVE_DAYS:
         b = n - above                    # 突破日
         r["break_date"] = s["d"][b]
@@ -660,6 +665,8 @@ def main():
     preflight(today)
     update_prices(cache, rows, today)
 
+    opens = {c: r["open"] / r["close"] for c, r in rows.items() if r.get("open")}
+    log(f"有開盤價 {len(opens)} 檔")
     found = {}
     scanned = 0
     for code, row in rows.items():
@@ -667,7 +674,7 @@ def main():
         if not s or s["d"][-1] != today:
             continue
         scanned += 1
-        t = tech(s)
+        t = tech(s, opens.get(code))
         if t:
             found[code] = t
     log(f"掃描 {scanned} 檔")
@@ -678,7 +685,7 @@ def main():
     yoy = revenue_yoy(rev, today)
     for c, t in found.items():
         t["yoy"] = yoy.get(c)
-    in_list = lambda t: (t["type"] != "other" or t["hi"]
+    in_list = lambda t: (t["type"] != "other" or t["hi"] or (t.get("body", 0) >= 2 and any(w <= 25 for _, w in t["box"]))
                          or (t["yoy"] is not None and t["yoy"] >= 10 and t["hi_gap"] is not None and t["hi_gap"] >= -15))
     order = [c for c in found if found[c]["amt20"] >= MIN_TODAY_AMOUNT and in_list(found[c])]
     # 融資每檔要查一次,名額優先給創新高、剛突破的
@@ -697,7 +704,7 @@ def main():
     try:                                             # AI 排名和策略名單是附加資訊,失敗不影響選股
         import score
         full = inst_date == today
-        X, F = score.build(today, {c: cache[c] for c in live}, inst, rev, per, ("inst", "rev", "per") if full else ("rev", "per"))
+        X, F = score.build(today, {c: cache[c] for c in live}, inst, rev, per, ("inst", "rev", "per") if full else ("rev", "per"), opens)
         each = None
         if full:
             try:

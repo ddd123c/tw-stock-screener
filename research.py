@@ -386,8 +386,17 @@ def combine(ok, used, total, count):
 
 # 每個策略的排序依據(名稱, 單位),網頁列出符合的股票時使用
 SORT = {"200MA 突破 + 爆量": ("量能倍數", "x"), "創一年新高 + 爆量": ("量能倍數", "x"), "半年動能前 20 名": ("半年動能", "%"),
+        "區間整理後紅 K 突破": ("量能倍數", "x"),
         "200MA 突破 + 爆量 + 投信買超": ("量能倍數", "x"), "投信連買 3 天 + 站上 60MA": ("投信 5 日買超占量", "%"),
         "營收年增 20% 以上 + 接近一年新高": ("月營收年增", "%"), "月營收創一年新高": ("比前 12 個月最高多", "%"), "多因子綜合": ("綜合分數", "p")}
+
+
+def box(X, n=40, width=.15, body=.03, vol=1.5):
+    """區間整理後紅 K:之前 n 天收盤的高低差在 width 以內,當天紅 K 實體達 body、收盤突破區間上緣,量達前 20 日平均的 vol 倍。"""
+    O, C, V = X["O"], X["C"], X["V"]
+    top, low = lag(rmax(C, n), 1), -lag(rmax(-C, n), 1)
+    full = ~np.isnan(lag(C, n))
+    return full & (top / low - 1 <= width) & (C > top) & (C / O - 1 >= body) & (V / lag(roll(V, 20), 1) >= vol)
 
 
 def rules(X, F, composite=None):
@@ -401,6 +410,7 @@ def rules(X, F, composite=None):
         brk = (C > m200) & (lag(C, 1) <= lag(m200, 1)) & below & (vr >= 1.5)
         prev_hi = lag(rmax(C, 240), 1)
         S = [("200MA 突破 + 爆量", pick(brk, vr), 1), ("創一年新高 + 爆量", pick((C > prev_hi) & (vr >= 1.5), vr), 1),
+             ("區間整理後紅 K 突破", pick(box(X), vr), 1),
              ("半年動能前 20 名", F["半年動能(略過近月)"][1], HOLD)]
         if "F" in X:
             t5 = roll(X["T"], 5) / roll(V, 5)
@@ -479,6 +489,31 @@ def analyse(X, uni, left):
                 generated=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M"))
 
 
+def box_study(X):
+    """區間整理後紅 K 的不同參數,確認結果不是剛好挑到某一組數字(只寫進執行紀錄)。"""
+    T, t0 = len(X["dates"]), 240
+    split = t0 + int((T - t0) * .6)
+    vr = X["V"] / lag(roll(X["V"], 20), 1)
+    t5 = roll(X["T"], 5) if "T" in X else None
+    def show(name, cond):
+        s = np.where(cond & X["ok"] & np.isfinite(vr), vr, np.nan)
+        a, b = signal_edge(s, X, t0, T), signal_edge(s, X, split, T)
+        u.log(f"  {name}:全期超額 {a[0]}({a[1]} 次)、驗收期 {b[0]}({b[1]} 次)")
+    u.log("區間整理後紅 K,訊號後 20 日平均超額 %(未扣成本):")
+    with np.errstate(all="ignore"):
+        for n in (20, 40, 60):
+            for w in (.10, .15, .20):
+                show(f"整理 {n} 天、區間 {w:.0%}", box(X, n, w))
+        show("40 天 15%,不看量", box(X, vol=0))
+        show("40 天 15%,量 2 倍", box(X, vol=2))
+        show("40 天 15%,紅 K 5%", box(X, body=.05))
+        if t5 is not None:
+            show("40 天 15% + 投信 5 日買超", box(X) & (t5 > 0))
+        if "YOY" in X:
+            show("40 天 15% + 營收年增 20%", box(X) & (X["YOY"] >= .2))
+        show("40 天 15% + 站上 200MA", box(X) & (X["C"] > roll(X["C"], 200)))
+
+
 def main():
     uni = universe()
     mark = R / "split_fix"
@@ -491,7 +526,9 @@ def main():
     left = fetch_all(uni)
     u.log("還缺:", left)
     if not left.get("px"):
-        out = analyse(build(uni["codes"], ready=[k for k in ("inst", "rev", "per") if left.get(k) == 0]), uni, left)
+        X = build(uni["codes"], ready=[k for k in ("inst", "rev", "per") if left.get(k) == 0])
+        out = analyse(X, uni, left)
+        box_study(X)
         OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         for f in out["factors"]:
             u.log(f"{f['name']:<16} IC20 {f['ic20']} t {f['t20']} 驗收 {f['oos_ic']}")

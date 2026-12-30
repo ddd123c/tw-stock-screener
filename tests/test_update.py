@@ -41,7 +41,7 @@ def fake(url, headers=None):
         close = p[t]
         return close, close - prev, v[t]
     if "STOCK_DAY_ALL" in url:
-        return [dict(Date=roc(days[t]), Code=c, ClosingPrice=f"{q(c)[0]:.2f}", Change=f"{q(c)[1]:.4f}", TradeVolume=str(int(q(c)[2])), TradeValue=str(int(q(c)[0]*q(c)[2]))) for c in L] + [dict(Date=roc(days[t]), Code="0050", ClosingPrice="50", Change="0", TradeVolume="1", TradeValue="1")]
+        return [dict(Date=roc(days[t]), Code=c, OpeningPrice=f"{q(c)[0]*.995:.4f}", ClosingPrice=f"{q(c)[0]:.2f}", Change=f"{q(c)[1]:.4f}", TradeVolume=str(int(q(c)[2])), TradeValue=str(int(q(c)[0]*q(c)[2]))) for c in L] + [dict(Date=roc(days[t]), Code="0050", ClosingPrice="50", Change="0", TradeVolume="1", TradeValue="1")]
     if "daily_close" in url:
         return [dict(Date=roc(days[t]), SecuritiesCompanyCode=c, Close=f"{q(c)[0]:.2f}", Change=f"{q(c)[1]:+.2f} ", TradingShares=f"{int(q(c)[2]):,}", TransactionAmount=str(int(q(c)[0]*q(c)[2]))) for c in O]
     if "punish" in url: return [{"Code": "1100", "DispositionPeriod": "115/12/20~116/01/05"}, {"Code": "1103", "DispositionPeriod": "115/11/01~115/11/14"}]

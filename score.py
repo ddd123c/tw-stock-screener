@@ -11,11 +11,13 @@ TOP = 20            # 沒有明確條件、只看排名的策略和因子列幾�
 RANKED = ("半年動能前 20 名", "多因子綜合")
 
 
-def build(today, cache, inst, rev, per, ready=("inst", "rev", "per")):
+def build(today, cache, inst, rev, per, ready=("inst", "rev", "per"), opens=None):
+    """opens:{代號: 當天開盤 ÷ 收盤},判斷紅 K 用;每日快取沒有存之前的開盤價。"""
     def get(kind, code):
         if kind == "px":
             s = cache[code]
-            return dict(d=s["d"], o=s["c"], c=s["c"], v=s["v"], a=[a * b for a, b in zip(s["c"], s["v"])])
+            o = s["c"][:-1] + [s["c"][-1] * ((opens or {}).get(code) or 1)]
+            return dict(d=s["d"], o=o, c=s["c"], v=s["v"], a=[a * b for a, b in zip(s["c"], s["v"])])
         if kind == "inst":
             return {d: [n["f"], n["t"], n["d"]] for d, n in (inst.get(code) or {}).items()}
         if kind == "rev":
