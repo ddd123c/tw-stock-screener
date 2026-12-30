@@ -3,3 +3,4 @@ __pycache__/
 .env
 cache_research/
 site/data/picks.json
+site/data/base.json

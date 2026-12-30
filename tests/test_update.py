@@ -7,6 +7,7 @@ import update as u
 tmp = Path(tempfile.mkdtemp())
 u.CHIPS, u.REV, u.TWSE_DAY = tmp / "cache/c.json", tmp / "cache/r.json", tmp / "cache/t.json"
 u.PER = tmp / "cache/per.json"
+u.BASE = tmp / "b.json"
 u.CACHE, u.OUT, u.MARKET, u.PICKS = tmp / "cache/p.json", tmp / "s.json", tmp / "m.json", tmp / "k.json"
 days, d = [], dt.date(2026, 12, 25)
 while len(days) < 345:
@@ -113,6 +114,8 @@ for k in ("ma200", "bias", "above", "break_vr", "amt20"):   # 還原後與沒有
 
 ds = [d for d, c in state["calls"]]
 assert ds.count("TaiwanStockInstitutionalInvestorsBuySell") == 151 and ds.count("TaiwanStockMarginPurchaseShortSale") == 101   # 含 1 次事前檢查
+bs = json.loads(u.BASE.read_text()); assert bs["date"] == json.loads(u.OUT.read_text())["date"] and bs["stocks"]
+for x in bs["stocks"]: assert x["low"] <= x["close"] <= x["top"] and x["range"] <= 15 and x["b60"] <= 10 and x["code"] != "1100"      # 1100 是處置股
 m = json.loads(u.MARKET.read_text()); row = dict(zip(m["cols"], m["rows"][0]))
 assert len(m["rows"]) == 150 and m["history"] == 150 and len(m["ic"]) == 24
 assert (row["t_s"], row["f_s"], row["d_s"]) == (4, -10, 10) and (row["t5"], row["f5"], row["d5"], row["x5"]) == (200, -100, 20, 120)

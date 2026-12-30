@@ -27,6 +27,7 @@ PER = REV.with_name("per.json")   # 估值備份,來源連不上時沿用
 TWSE_DAY = ROOT / "cache" / "twse_day.json"
 OUT = ROOT / "site" / "data" / "screen.json"
 MARKET = ROOT / "site" / "data" / "market.json"
+BASE = ROOT / "site" / "data" / "base.json"       # 正在打底的股票,給電腦上的盤中提醒程式用
 PICKS = ROOT / "site" / "data" / "picks.json"     # 每個回測策略、因子目前符合的股票
 
 TWSE = "https://openapi.twse.com.tw/v1"
@@ -659,6 +660,25 @@ def write_market(today, rows, cache, chip, inst_date):
     log(f"全市場分析:{len(table)} 檔,有歷史股價 {len(series)} 檔")
 
 
+def bases(today, live, rows, cache, chip, yoy, ai, bad):
+    """最近 10 天收盤高低差 15% 以內、還沒漲遠(高出 60MA 不到 10%)的股票;top 是隔天要突破的價位。"""
+    out = []
+    for code in live:
+        c, v, r = cache[code]["c"], cache[code]["v"], rows[code]
+        if len(c) < 61 or (bad and code in bad):
+            continue
+        w, m60 = c[-10:], sum(c[-60:]) / 60
+        vol20 = sum(v[-20:]) / 20
+        if max(w) / min(w) - 1 > .15 or c[-1] / m60 - 1 > .10 or vol20 * c[-1] < 3e6:
+            continue
+        k, y = chip.get(code, {}), yoy.get(code)
+        out.append(dict(code=code, name=r["name"], market=r["market"], industry=r["industry"], close=r["close"], top=max(w), low=min(w),
+                        range=round((max(w) / min(w) - 1) * 100, 1), b60=round((c[-1] / m60 - 1) * 100, 1), vol20=round(vol20),
+                        yoy=None if y is None else round(y, 1), hi_gap=round((c[-1] / max(c[-240:]) - 1) * 100, 1) if len(c) >= 240 else None,
+                        f5=k.get("f5"), t5=k.get("t5"), t_streak=k.get("t_s"), ai=ai.get(code)))
+    return out
+
+
 def main():
     today, rows, partial = wait_market()
     log(f"交易日 {today},普通股 {len(rows)} 檔")
@@ -735,6 +755,9 @@ def main():
     write_market(today, rows, cache, chip, inst_date)
     PICKS.write_text(json.dumps(dict(date=today, inst_date=inst_date, ai=ai, disposed=None if bad is None else sorted(set(bad) & set(rows)), **match),
                                 ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    base = bases(today, live, rows, cache, chip, yoy, ai, bad)
+    BASE.write_text(json.dumps(dict(date=today, inst_date=inst_date, stocks=base), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    log(f"正在打底 {len(base)} 檔;營收年增 20% 以上 {sum((b['yoy'] or 0) >= 20 for b in base)} 檔、離一年高點 10% 內 {sum(b['hi_gap'] is not None and b['hi_gap'] >= -10 for b in base)} 檔")
     OUT.write_text(json.dumps(dict(
         date=today, inst_date=inst_date, margin_date=margin_date, partial=partial, ai_trained=ai_info, scanned=scanned, total=len(rows),
         generated=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M"),
