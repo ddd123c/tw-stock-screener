@@ -11,11 +11,11 @@ while len(days) < T:
     d += dt.timedelta(days=1)
 C = 50 * np.cumprod(1 + np.clip(g.normal(0, .02, (T, N)), -.09, .09), 0); V = np.round(np.exp(g.normal(17, .5, (T, N))))
 O = C * (1 + g.normal(0, .015, (T, N)))
-# 4:跌深打底後紅 K;5:同樣型態但最近 10 天又破底
+# 4:打底後紅 K;5:同樣型態但起漲前已經離 60MA 很遠
 for n in (4, 5):
     k = C[-61, n] / 100
     C[-60:-1, n] = k * np.r_[np.linspace(100, 98, 30), np.linspace(97, 75, 14), 78 + n * .1 + np.sin(np.arange(15))]; V[-60:-1, n] = 1e6
-    if n == 5: C[-5, n] = 74 * k
+    if n == 5: C[-60:-16, n] = k * np.r_[np.linspace(97, 45, 20), np.linspace(46, 77, 24)]
     O[-1, n], C[-1, n], V[-1, n] = 80 * k, 84 * k, 4e6
 # 0:整理後紅 K 突破;1:同樣突破但收黑 K;2:紅 K 但之前區間太大;3:紅 K 但量不夠
 for n in range(4):
@@ -59,9 +59,9 @@ for name, s, _ in grab["S"]:
 assert hit >= 5 and set(P["strategies"]) >= {"LightGBM", "CatBoost", "兩個 AI 模型平均", "AI 過濾:創一年新高 + 爆量"}
 assert len(P["factors"]) == len(F) and all(len(f["top"]) <= 20 for f in P["factors"].values())
 assert "1000" in (b := [c for c, _ in P["strategies"]["區間整理後紅 K 突破"]["top"]]) and not {"1001", "1002", "1003"} & set(b), b
-w = P["strategies"]["跌深打底後第一根紅 K"]["top"]; assert "1004" in (c := [x for x, _ in w]) and "1005" not in c, w
-t = u.tech(cache["1004"], O[-1, 4] / C[-1, 4]); assert t["body"] == 5.0 and t["drop"] >= 20 and t["box"][0][0] == 10 and t["box"][0][1] < 15, t
-assert "drop" not in u.tech(cache["1005"], .95)
+w = P["strategies"]["打底後第一根紅 K"]["top"]; assert "1004" in (c := [x for x, _ in w]) and "1005" not in c, w
+t = u.tech(cache["1004"], O[-1, 4] / C[-1, 4]); assert t["body"] == 5.0 and t["b60"] < 0 and t["box"][0][0] == 10 and t["box"][0][1] < 15, t
+assert u.tech(cache["1005"], .95)["b60"] > 10
 t = u.tech(cache["1000"], O[-1, 0] / C[-1, 0]); assert t["body"] == 5.9 and [k for k, w in t["box"] if w <= 15][:3] == [10, 20, 40], t
 assert "body" not in u.tech(cache["1001"], O[-1, 1] / C[-1, 1])
 # 法人資料還沒齊時,法人策略不列出,不會誤報「沒有符合」

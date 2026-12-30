@@ -386,7 +386,7 @@ def combine(ok, used, total, count):
 
 # 每個策略的排序依據(名稱, 單位),網頁列出符合的股票時使用
 SORT = {"200MA 突破 + 爆量": ("量能倍數", "x"), "創一年新高 + 爆量": ("量能倍數", "x"), "半年動能前 20 名": ("半年動能", "%"),
-        "區間整理後紅 K 突破": ("量能倍數", "x"), "跌深打底後第一根紅 K": ("量能倍數", "x"),
+        "區間整理後紅 K 突破": ("量能倍數", "x"), "打底後第一根紅 K": ("量能倍數", "x"),
         "200MA 突破 + 爆量 + 投信買超": ("量能倍數", "x"), "投信連買 3 天 + 站上 60MA": ("投信 5 日買超占量", "%"),
         "營收年增 20% 以上 + 接近一年新高": ("月營收年增", "%"), "月營收創一年新高": ("比前 12 個月最高多", "%"), "多因子綜合": ("綜合分數", "p")}
 
@@ -399,12 +399,15 @@ def box(X, n=40, width=.15, body=.03, vol=1.5):
     return full & (top / low - 1 <= width) & (C > top) & (C / O - 1 >= body) & (V / lag(roll(V, 20), 1) >= vol)
 
 
-def launch(X, n=10, width=.15, drop=.15, body=.03, vol=1.5):
-    """跌深打底後第一根紅 K:前 60 天從高點跌過 drop,最近 n 天沒有再破底、在小區間整理,當天放量紅 K 突破。
-    這類股票整理時量很小,所以流動性看當天成交額,不看 20 日平均。"""
+def launch(X, n=10, width=.15, near=.10, body=.03, vol=1.5, drop=0):
+    """打底後第一根紅 K:最近 n 天在小區間整理,起漲前高出 60 日均線不到 near(還沒漲遠),當天放量紅 K 突破。
+    這類股票整理時量很小,所以流動性看當天成交額,不看 20 日平均。drop:另外要求前 60 天先從高點跌過多少。"""
     C = X["C"]
-    hi, lo, base = lag(rmax(C, 60), 1), -lag(rmax(-C, 60), 1), -lag(rmax(-C, n), 1)
-    return box(X, n, width, body, vol) & (lo / hi - 1 <= -drop) & (base > lo) & (X["A"] >= MIN_AMT) & ~np.isnan(lag(C, 60))
+    ok = box(X, n, width, body, vol) & (lag(C / roll(C, 60), 1) - 1 <= near) & (X["A"] >= MIN_AMT)
+    if drop:
+        hi, lo, base = lag(rmax(C, 60), 1), -lag(rmax(-C, 60), 1), -lag(rmax(-C, n), 1)
+        ok &= (lo / hi - 1 <= -drop) & (base > lo)
+    return ok
 
 
 def rules(X, F, composite=None):
@@ -418,7 +421,7 @@ def rules(X, F, composite=None):
         brk = (C > m200) & (lag(C, 1) <= lag(m200, 1)) & below & (vr >= 1.5)
         prev_hi = lag(rmax(C, 240), 1)
         S = [("200MA 突破 + 爆量", pick(brk, vr), 1), ("創一年新高 + 爆量", pick((C > prev_hi) & (vr >= 1.5), vr), 1),
-             ("跌深打底後第一根紅 K", np.where(launch(X) & np.isfinite(vr), vr, np.nan), 1),
+             ("打底後第一根紅 K", np.where(launch(X) & np.isfinite(vr), vr, np.nan), 1),
              ("區間整理後紅 K 突破", pick(box(X), vr), 1),
              ("半年動能前 20 名", F["半年動能(略過近月)"][1], HOLD)]
         if "F" in X:
@@ -524,7 +527,15 @@ def box_study(X):
         for n in (10, 15, 20):
             for w in (.10, .15, .20):
                 L(f"{n} 天、區間 {w:.0%}", launch(X, n, w))
+        L("10 天 15%,高出 60MA 5% 內", launch(X, near=.05))
+        L("10 天 15%,不限離 60MA", launch(X, near=9))
+        L("10 天 15%,先跌 15%", launch(X, drop=.15))
         L("10 天 15%,先跌 25%", launch(X, drop=.25))
+        r = X["C"][1:] / X["C"][:-1] - 1                     # 大盤(全部股票平均)最近 60 天是否跌過 8%
+        m = np.cumprod(np.r_[1, [np.nanmean(np.where(X["ok"][i], r[i], np.nan)) if X["ok"][i].any() else 0 for i in range(len(r))]])[:, None]
+        weak = np.array([m[max(0, t - 60):t + 1].min() / m[max(0, t - 60):t + 1].max() - 1 <= -.08 for t in range(T)])[:, None]
+        L("10 天 15%,大盤 60 天內跌過 8%", launch(X) & weak)
+        L("10 天 15%,大盤 60 天內沒跌過 8%", launch(X) & ~weak)
         L("10 天 15%,量 2.5 倍", launch(X, vol=2.5))
         L("10 天 15%,紅 K 5%", launch(X, body=.05))
         L("10 天 15%,20 日均額 2 千萬以上", launch(X) & X["ok"])

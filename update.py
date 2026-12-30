@@ -419,9 +419,7 @@ def tech(s, open_ratio=None):
     if open_ratio and 1 / open_ratio - 1 >= .01:
         r["body"] = round((1 / open_ratio - 1) * 100, 1)
         r["box"] = [[k, round((max(w) / min(w) - 1) * 100, 1)] for k in (10, 20, 40, 60) if c[last] > max(w := c[last - k:last])]
-        w = c[last - 60:last]
-        if min(w[-10:]) > min(w):               # 最近 10 天沒有再破底:記下前 60 天從高點到低點跌了幾 %
-            r["drop"] = round((1 - min(w) / max(w)) * 100, 1)
+        r["b60"] = round((c[last - 1] * 60 / sum(c[last - 60:last]) - 1) * 100, 1)     # 起漲前一天離 60MA 幾 %
     if 0 < above <= MAX_ABOVE_DAYS:
         b = n - above                    # 突破日
         r["break_date"] = s["d"][b]
