@@ -45,12 +45,17 @@ assert np.allclose(tr, (1 - q.BUY) * (1 - q.SELL) - 1) and len(tr) == 40
 # 進出場時點:第 1 天開盤買(10)、第 21 天開盤賣(12)
 Z["O"][21:] = 12.; Z["C"][21:] = 12.; s = np.full((60, 30), np.nan); s[0, 0] = 1
 eq, tr = q.simulate(s, Z, 0, 60, 1); assert np.isclose(tr[0], 1.2 * (1 - q.BUY) * (1 - q.SELL) - 1) and len(tr) == 1
+# 持有 5 天:第 6 天開盤賣,還是原價
+eq, tr = q.simulate(s, Z, 0, 60, 1, 5); assert np.isclose(tr[0], (1 - q.BUY) * (1 - q.SELL) - 1)
 # 開盤漲停買不到
 Z["O"][1] = 11.; eq, tr = q.simulate(s, Z, 0, 60, 1); assert not tr and eq[-1] == 1
 
 out = q.analyse(X, {"delisted": 1}, {}); f = {x["name"]: x for x in out["factors"]}
 assert f["投信 20 日買超占量"]["t5"] > 5 or f["投信 5 日買超占量"]["t5"] > 5
 assert abs(f["外資 5 日買超占量"]["t5"]) < 3
+for x in out["strategies"][1:]: assert set(x["h"]) == {"5", "10"} and all(len(v["curve"]) == len(out["days"]) for v in x["h"].values())
+assert max(v["n"] for x in out["strategies"][1:] for v in [x["h"]["5"]]) > max(x["n"] for x in out["strategies"][1:])      # 抱越短、交易越多
+assert all(set(x["h"]) == {"5", "10", "20"} and x["h"]["20"]["ic"] == x["ic20"] for x in out["factors"])
 import json; json.dumps(out, allow_nan=False)
 assert len(out["strategies"]) >= 6 and all(len(x["curve"]) == len(out["days"]) for x in out["strategies"])
 q.launch = lambda X, **k: X["ok"] & (np.random.default_rng(2).random(X["C"].shape) < .05)

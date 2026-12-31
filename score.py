@@ -95,9 +95,8 @@ def picks(X, F, research, models=None):
                 keep = [r for r in out[src]["top"] if avg.get(r[0], 0) >= .5]
                 out["AI 過濾:" + name] = {**out[src], "n": len(keep), "top": keep}
     fac = {}
-    for name, (_, f) in F.items():
-        ic = (info.get(name) or {}).get("ic20")
-        if ic is not None:
-            fac[name] = dict(high=ic >= 0, **top(f[-1], 1 if ic >= 0 else -1, TOP))
-            fac[name]["top"] = [[c, round(float(f[-1][codes.index(c)]), 4)] for c, _ in fac[name]["top"]]
+    for name, (_, f) in F.items():                           # 最高、最低各 20 檔,網頁依選擇的持有天數決定看哪一邊
+        v = f[-1]
+        side = lambda sign: [[c, round(float(v[codes.index(c)]), 4)] for c, _ in top(v, sign, TOP)["top"]]
+        fac[name] = dict(n=int(np.isfinite(v).sum()), hi=side(1), lo=side(-1))
     return dict(strategies=out, factors=fac)

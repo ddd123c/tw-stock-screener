@@ -57,7 +57,7 @@ for name, s, _ in grab["S"]:
     w = P["strategies"][name]; hit += len(o) > 0
     assert w["n"] == len(o) and [c for c, _ in w["top"]] == [codes[i] for i in o][:20 if w["ranked"] else 300], (name, w["n"], len(o))
 assert hit >= 5 and set(P["strategies"]) >= {"LightGBM", "CatBoost", "兩個 AI 模型平均", "AI 過濾:創一年新高 + 爆量"}
-assert len(P["factors"]) == len(F) and all(len(f["top"]) <= 20 for f in P["factors"].values())
+assert len(P["factors"]) == len(F) and all(len(f["hi"]) <= 20 and f["hi"][0][1] >= f["lo"][0][1] for f in P["factors"].values() if f["n"])
 assert "1000" in (b := [c for c, _ in P["strategies"]["區間整理後紅 K 突破"]["top"]]) and not {"1001", "1002", "1003"} & set(b), b
 w = P["strategies"]["打底後第一根紅 K"]["top"]; assert "1004" in (c := [x for x, _ in w]) and "1005" not in c, w
 t = u.tech(cache["1004"], O[-1, 4] / C[-1, 4]); assert t["body"] == 5.0 and t["b60"] < 0 and t["box"][0][0] == 10 and t["box"][0][1] < 15, t

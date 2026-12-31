@@ -22,6 +22,7 @@ DEADLINE = time.time() + 60 * float(os.environ.get("BUDGET_MIN", "285"))
 MIN_AMT = 2e7                   # 20 日均成交額門檻(以當時的資料判斷)
 BUY, SELL = 0.001425 + 0.001, 0.001425 + 0.003 + 0.001   # 手續費、證交稅,各加 0.1% 滑價
 SLOTS, HOLD = 20, 20
+HOLDS = (5, 10, 20)             # 回測比較的持有天數(交易日)
 
 
 class TimeUp(Exception):
@@ -328,8 +329,8 @@ def tstat(x):
     return float(x.mean() / (x.std(ddof=1) / len(x) ** .5)) if len(x) > 5 and x.std() > 0 else None
 
 
-def simulate(score, X, t0, t1, every=1):
-    """score[t] 是第 t 天收盤後的分數(NaN = 不買),第 t+1 天開盤買進,持有 HOLD 個交易日後開盤賣出。"""
+def simulate(score, X, t0, t1, every=1, hold=HOLD):
+    """score[t] 是第 t 天收盤後的分數(NaN = 不買),第 t+1 天開盤買進,持有 hold 個交易日後開盤賣出。"""
     O, C, V = X["O"], X["C"], X["V"]
     lastC = C.copy()
     for i in range(1, len(C)):
@@ -353,17 +354,17 @@ def simulate(score, X, t0, t1, every=1):
                 if n in pos or np.isnan(O[t, n]) or V[t, n] == 0 or O[t, n] >= C[t - 1, n] * 1.095:   # 開盤漲停買不到
                     continue
                 amt = min(cash, value / SLOTS)
-                pos[n] = (amt * (1 - BUY) / O[t, n], t + HOLD, amt)
+                pos[n] = (amt * (1 - BUY) / O[t, n], t + hold, amt)
                 cash -= amt
         eq.append(cash + sum(p[0] * lastC[t, n] for n, p in pos.items()))
     return np.array(eq), trades
 
 
-def signal_edge(score, X, t0, t1):
-    """不受持股檔數限制:所有訊號之後 20 日的平均報酬,減去同一天全部股票的平均(未扣成本)。"""
+def signal_edge(score, X, t0, t1, hold=HOLD):
+    """不受持股檔數限制:所有訊號之後 hold 日的平均報酬,減去同一天全部股票的平均(未扣成本)。"""
     O, C, day, n = X["O"], X["C"], [], 0
-    for t in range(t0, min(t1, len(C) - HOLD - 1)):
-        fwd = O[t + 1 + HOLD] / O[t + 1] - 1
+    for t in range(t0, min(t1, len(C) - hold - 1)):
+        fwd = O[t + 1 + hold] / O[t + 1] - 1
         s = ~np.isnan(score[t]) & ~np.isnan(fwd) & (O[t + 1] < C[t] * 1.095)
         if s.any():
             day.append(fwd[s].mean() - np.nanmean(fwd[X["ok"][t]]))
@@ -445,24 +446,28 @@ def analyse(X, uni, left):
     split = t0 + int((T - t0) * .6)
     table, composite, used = [], np.zeros(X["C"].shape), []
     count = np.zeros(X["C"].shape)
-    d5, d20 = list(range(t0, T - 6, 5)), list(range(t0, T - 21, 20))
-    for name, (group, f) in F.items():
-        a5, a20 = ic_series(f, X, 5, d5), ic_series(f, X, 20, d20)
-        # 挑選期的報酬必須在分界日前就已實現
-        is20 = np.array([t + 21 <= split for t in d20])
-        oos = np.array([t >= split for t in d20])
-        ic_is, ic_oos = a20[is20, 0], a20[oos, 0]
-        t_is = tstat(ic_is)
+    rnd = lambda v, n=3: None if v is None or np.isnan(v) else round(float(v), n)
+    mean = lambda x: np.nan if np.isnan(x).all() else np.nanmean(x)
+
+    def study(f, h):
+        """因子對之後 h 日報酬的檢定;取樣間隔也是 h 天,所以報酬不重疊。"""
+        days = list(range(t0, T - h - 1, h))
+        a = ic_series(f, X, h, days)
+        early = np.array([t + h + 1 <= split for t in days])      # 挑選期的報酬必須在分界日前就已實現
+        late = np.array([t >= split for t in days])
         years = {}
-        for t, v in zip(d20, a20[:, 0]):
+        for t, v in zip(days, a[:, 0]):
             if not np.isnan(v):
                 years.setdefault(dates[t][:4], []).append(v)
-        rnd = lambda v, n=3: None if v is None or np.isnan(v) else round(float(v), n)
-        mean = lambda x: np.nan if np.isnan(x).all() else np.nanmean(x)
+        return dict(ic=rnd(mean(a[:, 0])), t=rnd(tstat(a[:, 0]), 1), is_ic=rnd(mean(a[early, 0])), oos_ic=rnd(mean(a[late, 0])),
+                    top=rnd(mean(a[:, 1]) * 100, 2), years={y: rnd(np.mean(v)) for y, v in years.items()}), tstat(a[early, 0])
+
+    for name, (group, f) in F.items():
+        by = {h: study(f, h) for h in HOLDS}
+        a, t_is = by[HOLD]
         picked = t_is is not None and abs(t_is) >= 2
-        table.append(dict(name=name, group=group, ic5=rnd(mean(a5[:, 0])), t5=rnd(tstat(a5[:, 0]), 1), ic20=rnd(mean(a20[:, 0])),
-                          t20=rnd(tstat(a20[:, 0]), 1), is_ic=rnd(mean(ic_is)), oos_ic=rnd(mean(ic_oos)), picked=picked,
-                          top=rnd(mean(a20[:, 1]) * 100, 2), years={y: rnd(np.mean(v)) for y, v in years.items()}))
+        table.append(dict(name=name, group=group, ic5=by[5][0]["ic"], t5=by[5][0]["t"], ic20=a["ic"], t20=a["t"], is_ic=a["is_ic"], oos_ic=a["oos_ic"],
+                          picked=picked, top=a["top"], years=a["years"], h={str(h): v for h, (v, _) in by.items()}))
         if picked:
             used.append(name)
             p = np.array([rank_pct(row) for row in f])
@@ -494,10 +499,13 @@ def analyse(X, uni, left):
                     avg=round(float(np.mean(trades)) * 100, 2) if trades else None)
     strategies = [summary("比較基準:全部股票平均", bench)]
     for name, score, every in S:
-        s = summary(name, *simulate(score, X, t0, T, every))
-        s["edge"], s["signals"] = signal_edge(score, X, t0, T)
-        s["edge_test"], _ = signal_edge(score, X, split, T)
-        strategies.append(s)
+        by = {}
+        for h in HOLDS:
+            r = summary(name, *simulate(score, X, t0, T, every if every == 1 else h, h))
+            r["edge"], r["signals"] = signal_edge(score, X, t0, T, h)
+            r["edge_test"], _ = signal_edge(score, X, split, T, h)
+            by[str(h)] = {k: v for k, v in r.items() if k != "name"}
+        strategies.append(dict(name=name, **by[str(HOLD)], h={k: v for k, v in by.items() if k != str(HOLD)}))
     return dict(date=dates[-1], start=dates[t0], split=dates[split], stocks=len(X["codes"]), delisted=uni.get("delisted", 0), dropped=X["bad"],
                 left=left, used=used, factors=table, strategies=strategies, days=dates[t0 + 1:T][::step],
                 generated=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M"))
