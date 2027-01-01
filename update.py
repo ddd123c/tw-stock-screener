@@ -425,6 +425,8 @@ def tech(s, open_ratio=None):
         b = n - above                    # 突破日
         r["break_date"] = s["d"][b]
         r["break_vr"] = round(vr(b), 2)
+        r["vrs"] = [round(vr(i), 2) for i in range(last, max(b, last - 5) - 1, -1)]     # 今天往前到突破日(最多 6 天)的量能倍數
+        r["bias0"] = round((c[last - 1] / ma[last - 1] - 1) * 100, 1)                     # 前一天離 200MA 幾 %
         j = [i for i in range(max(MA - 1, b - 20), b)]
         r["below20"] = sum(c[i] <= ma[i] for i in j)   # 突破前 20 日有幾天在線下
         r["type"] = "break"
@@ -757,6 +759,8 @@ def main():
                                 ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     base = bases(today, live, rows, cache, chip, yoy, ai, bad)
     BASE.write_text(json.dumps(dict(date=today, inst_date=inst_date, stocks=base), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    jump = [s for s in stocks if s["type"] == "break" and s["bias"] > 10 and s["bias0"] <= 6]
+    log(f"剛突破 200MA 就大漲 {len(jump)} 檔:", [f"{s['code']}{s['name']} 高出 {s['bias']}%、前一天 {s['bias0']}%、第 {s['above']} 天、線下 {s['below20']} 天、量 {max([s['break_vr'], *s['vrs']])}" for s in jump[:12]])
     log(f"正在打底 {len(base)} 檔;營收年增 20% 以上 {sum((b['yoy'] or 0) >= 20 for b in base)} 檔、離一年高點 10% 內 {sum(b['hi_gap'] is not None and b['hi_gap'] >= -10 for b in base)} 檔")
     OUT.write_text(json.dumps(dict(
         date=today, inst_date=inst_date, margin_date=margin_date, partial=partial, ai_trained=ai_info, scanned=scanned, total=len(rows),

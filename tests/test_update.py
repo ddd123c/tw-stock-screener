@@ -94,7 +94,7 @@ u.http_json = fake
 state["t"] = N - 2; u.main()
 out = json.loads(u.OUT.read_text()); by = {s["code"]: s for s in out["stocks"]}
 assert out["date"] == days[N-2] and out["scanned"] == 150 and len(by) == 100
-assert by["1100"]["above"] == 2 and by["1100"]["break_vr"] == 3.0
+assert by["1100"]["above"] == 2 and by["1100"]["break_vr"] == 3.0 and len(by["1100"]["vrs"]) == 2 and by["1100"]["vrs"][1] == 3.0 and "bias0" in by["1100"]
 
 state.update(t=N - 1, calls=[], exdiv="1102"); u.main()
 out = json.loads(u.OUT.read_text()); by = {s["code"]: s for s in out["stocks"]}
