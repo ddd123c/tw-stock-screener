@@ -57,6 +57,7 @@ for name, s, _ in grab["S"]:
     w = P["strategies"][name]; hit += len(o) > 0
     assert w["n"] == len(o) and [c for c, _ in w["top"]] == [codes[i] for i in o][:20 if w["ranked"] else 300], (name, w["n"], len(o))
 assert hit >= 5 and set(P["strategies"]) >= {"LightGBM", "CatBoost", "兩個 AI 模型平均", "AI 過濾:創一年新高 + 爆量"}
+tn = score.trends(Xd); tf, pf = q.trend(X, q.market(X)); assert len(tn) > 50 and all(abs(tn[c][0] - tf[-1, n] * 100) < .06 and abs(tn[c][1] - pf[-1, n] * 100) < .06 for n, c in enumerate(codes) if c in tn)
 assert len(P["factors"]) == len(F) and all(len(f["hi"]) <= 20 and f["hi"][0][1] >= f["lo"][0][1] for f in P["factors"].values() if f["n"])
 assert "1000" in (b := [c for c, _ in P["strategies"]["區間整理後紅 K 突破"]["top"]]) and not {"1001", "1002", "1003"} & set(b), b
 w = P["strategies"]["打底後第一根紅 K"]["top"]; assert "1004" in (c := [x for x, _ in w]) and "1005" not in c, w

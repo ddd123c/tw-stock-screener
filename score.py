@@ -61,6 +61,14 @@ def rank(X, F, folder=None):
     return {c: int(round(v * 100)) for c, v in zip(codes, s)}, meta["trained"], each
 
 
+def trends(X):
+    """{代號: [多空趨勢差 %, 主力脈動線 %, 收盤離 20 日線 %]},給網頁顯示多空狀態和賣出訊號。"""
+    with np.errstate(all="ignore"):
+        t, p = q.trend(X, q.market(X))
+        g = X["C"] / q.roll(X["C"], 20) - 1
+    return {c: [round(float(v) * 100, 1) for v in row] for c, row in zip(X["codes"], np.stack([t[-1], p[-1], g[-1]], 1)) if np.isfinite(row).all()}
+
+
 def picks(X, F, research, models=None):
     """每個策略、因子在最後一個交易日收盤後符合的股票,依回測的買進順序排列。"""
     codes = X["codes"]

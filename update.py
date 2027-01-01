@@ -738,6 +738,7 @@ def main():
         else:
             log("當天法人資料還沒到齊,略過 AI 排名和法人策略")
         match = score.picks(X, F, json.loads((ROOT / "site" / "data" / "research.json").read_text(encoding="utf-8")), each)
+        match["trend"] = score.trends(X)
         for k, v in match["strategies"].items():
             log(f"策略 {k}:{v['n']} 檔", [f"{c}{rows[c]['name']} {x}" for c, x in v["top"][:4]])
     except Exception as e:
@@ -752,6 +753,7 @@ def main():
                     disposed=None if bad is None else code in bad, **found[code])
         item.update({k: x for k, x in chip.get(code, {}).items() if k in ("t_streak", "t5", "f5", "t5p", "f5p", "m5")})
         item["ai"] = ai.get(code)
+        item["tr"] = match.get("trend", {}).get(code)
         stocks.append(item)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     write_market(today, rows, cache, chip, inst_date)

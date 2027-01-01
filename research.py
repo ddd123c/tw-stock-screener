@@ -23,6 +23,8 @@ MIN_AMT = 2e7                   # 20 日均成交額門檻(以當時的資料判
 BUY, SELL = 0.001425 + 0.001, 0.001425 + 0.003 + 0.001   # 手續費、證交稅,各加 0.1% 滑價
 SLOTS, HOLD = 20, 20
 HOLDS = (5, 10, 20)             # 回測比較的持有天數(交易日)
+EXITS = ("ma20", "pulse", "zero")   # 另外比較三種訊號賣出:跌破 20 日線、跌破主力脈動線、多空趨勢線跌破零軸
+MAX_HOLD = 60                   # 訊號賣出最多抱幾天
 
 
 class TimeUp(Exception):
@@ -297,6 +299,7 @@ def factors(X):
             for k, n in (("F", "外資"), ("T", "投信"), ("D", "自營商")):
                 for w in (5, 20):
                     F[f"{n} {w} 日買超占量"] = ("籌碼", roll(X[k], w) / roll(V, w))
+            F["外資投信同買天數(5 日)"] = ("籌碼", roll(((X["F"] > 0) & (X["T"] > 0)).astype(float), 5) * 5)
             F["外資連買天數"] = ("籌碼", streak(X["F"]))
             F["投信連買天數"] = ("籌碼", streak(X["T"]))
         if "YOY" in X:
@@ -329,19 +332,20 @@ def tstat(x):
     return float(x.mean() / (x.std(ddof=1) / len(x) ** .5)) if len(x) > 5 and x.std() > 0 else None
 
 
-def simulate(score, X, t0, t1, every=1, hold=HOLD, ind=None, cap=SLOTS):
-    """score[t] 是第 t 天收盤後的分數(NaN = 不買),第 t+1 天開盤買進,持有 hold 個交易日後開盤賣出。ind、cap:同一產業最多持有 cap 檔。"""
+def simulate(score, X, t0, t1, every=1, hold=HOLD, ind=None, cap=SLOTS, leave=None):
+    """score[t] 是第 t 天收盤後的分數(NaN = 不買),第 t+1 天開盤買進,持有 hold 個交易日後開盤賣出。ind、cap:同一產業最多持有 cap 檔。
+    leave[t]:第 t 天收盤出現賣出訊號,隔天開盤賣。"""
     O, C, V = X["O"], X["C"], X["V"]
     lastC = C.copy()
     for i in range(1, len(C)):
         lastC[i] = np.where(np.isnan(C[i]), lastC[i - 1], C[i])
     cash, pos, eq, trades = 1.0, {}, [], []
     for t in range(t0 + 1, t1):
-        for n in [n for n, p in pos.items() if t >= p[1]]:
+        for n in [n for n, p in pos.items() if t >= p[1] or leave is not None and p[3] < t and leave[t - 1, n]]:
             alive = not np.isnan(C[t, n])
             if alive and (V[t, n] == 0 or O[t, n] <= C[t - 1, n] * .905):   # 停牌或開盤跌停,賣不掉就延後
                 continue
-            sh, _, cost = pos.pop(n)
+            sh, _, cost, _ = pos.pop(n)
             got = sh * (O[t, n] if alive else lastC[t, n]) * (1 - SELL)
             cash += got
             trades.append(got / cost - 1)
@@ -356,7 +360,7 @@ def simulate(score, X, t0, t1, every=1, hold=HOLD, ind=None, cap=SLOTS):
                 if ind is not None and ind[n] and sum(ind[k] == ind[n] for k in pos) >= cap:
                     continue
                 amt = min(cash, value / SLOTS)
-                pos[n] = (amt * (1 - BUY) / O[t, n], t + hold, amt)
+                pos[n] = (amt * (1 - BUY) / O[t, n], t + hold, amt, t)
                 cash -= amt
         eq.append(cash + sum(p[0] * lastC[t, n] for n, p in pos.items()))
     return np.array(eq), trades
@@ -374,6 +378,24 @@ def signal_edge(score, X, t0, t1, hold=HOLD):
     return (round(float(np.mean(day)) * 100, 2), n) if n >= 30 else (None, n)
 
 
+def leave_edge(score, X, t0, t1, leave, m):
+    """signal_edge 的訊號賣出版:每次訊號到賣出為止的報酬,減去同一段期間全部股票平均(未扣成本)。"""
+    O, C, T, day, n = X["O"], X["C"], len(X["C"]), {}, 0
+    last = np.full(C.shape[1], T - 1)
+    nxt = np.empty(C.shape, int)                             # 第 t 天(含)之後第一個賣出訊號日
+    for t in range(T - 1, -1, -1):
+        last = np.where(leave[t], t, last)
+        nxt[t] = last
+    for t, k in zip(*np.nonzero(~np.isnan(score))):
+        if not t0 <= t < min(t1, T - MAX_HOLD - 2) or np.isnan(O[t + 1, k]) or O[t + 1, k] >= C[t, k] * 1.095:
+            continue
+        x = min(nxt[t + 1, k] + 1, t + 1 + MAX_HOLD)
+        if not np.isnan(O[x, k]):
+            day.setdefault(t, []).append(O[x, k] / O[t + 1, k] - m[x] / m[t + 1])
+            n += 1
+    return (round(float(np.mean([np.mean(v) for v in day.values()])) * 100, 2), n) if n >= 30 else (None, n)
+
+
 def perf(eq):
     if len(eq) < 20:
         return None
@@ -389,6 +411,7 @@ def combine(ok, used, total, count):
 
 # 每個策略的排序依據(名稱, 單位),網頁列出符合的股票時使用
 SORT = {"200MA 突破 + 爆量": ("量能倍數", "x"), "創一年新高 + 爆量": ("量能倍數", "x"), "半年動能前 20 名": ("半年動能", "%"),
+        "多空趨勢線上穿主力脈動線": ("多空趨勢差", "%"), "上穿脈動線 + 營收成長 + 近高點": ("多空趨勢差", "%"),
         "區間整理後紅 K 突破": ("量能倍數", "x"), "打底後第一根紅 K": ("量能倍數", "x"),
         "第一根紅 K + 營收成長 + 近高點": ("月營收年增", "%"),
         "200MA 突破 + 爆量 + 投信買超": ("量能倍數", "x"), "投信連買 3 天 + 站上 60MA": ("投信 5 日買超占量", "%"),
@@ -414,6 +437,22 @@ def launch(X, n=10, width=.15, near=.10, body=.03, vol=1.5, drop=0):
     return ok
 
 
+def market(X):
+    """大盤代理:符合流動性條件的全部股票等權重平均,由 1 開始累積。"""
+    C, ok = X["C"], X["ok"]
+    with np.errstate(all="ignore"):
+        r = C[1:] / C[:-1] - 1
+        return np.cumprod(1 + np.r_[0, [np.nan_to_num(np.nanmean(np.where(ok[i], r[i], np.nan))) if ok[i].any() else 0 for i in range(len(r))]])
+
+
+def trend(X, m):
+    """多空趨勢線:個股 1、3、6 個月漲跌幅相加,減去大盤的同一個數字。主力脈動線:它的 20 日平均。"""
+    C, M = X["C"], m[:, None]
+    f = lambda a: sum(a / lag(a, n) - 1 for n in (20, 60, 120))
+    t = f(C) - f(M)
+    return t, roll(t, 20)
+
+
 def rules(X, F, composite=None):
     """回測和每日名單共用的策略定義:[(名稱, 分數(NaN = 不符合), 幾天換一次股)]。"""
     C, V, ok = X["C"], X["V"], X["ok"]
@@ -424,7 +463,10 @@ def rules(X, F, composite=None):
         below = lag(roll((C <= m200).astype(float), 20), 1) >= .75
         brk = (C > m200) & (lag(C, 1) <= lag(m200, 1)) & below & (vr >= 1.5)
         prev_hi = lag(rmax(C, 240), 1)
+        tr, pulse = trend(X, market(X))
+        cross = (tr > 0) & (tr > pulse) & (lag(tr, 1) <= lag(pulse, 1))
         S = [("200MA 突破 + 爆量", pick(brk, vr), 1), ("創一年新高 + 爆量", pick((C > prev_hi) & (vr >= 1.5), vr), 1),
+             ("多空趨勢線上穿主力脈動線", pick(cross, tr), 1),
              ("打底後第一根紅 K", np.where(launch(X) & np.isfinite(vr), vr, np.nan), 1),
              ("區間整理後紅 K 突破", pick(box(X), vr), 1),
              ("半年動能前 20 名", F["半年動能(略過近月)"][1], HOLD)]
@@ -434,6 +476,7 @@ def rules(X, F, composite=None):
                   ("投信連買 3 天 + 站上 60MA", pick((streak(X["T"]) >= 3) & (C > m60), t5), 1)]
         if "YOY" in X:
             S.append(("第一根紅 K + 營收成長 + 近高點", np.where(launch(X) & (X["YOY"] >= .2) & (C >= .9 * rmax(C, 240)), X["YOY"], np.nan), 1))
+            S.append(("上穿脈動線 + 營收成長 + 近高點", pick(cross & (X["YOY"] >= .2) & (C >= .9 * rmax(C, 240)), tr), 1))
             S.append(("營收年增 20% 以上 + 接近一年新高", pick((X["YOY"] >= .2) & (C >= .9 * rmax(C, 240)), X["YOY"]), HOLD))
             S.append(("月營收創一年新高", pick(X["RHI"] > 0, X["RHI"]), HOLD))
         if composite is not None:
@@ -499,6 +542,10 @@ def analyse(X, uni, left):
                     n=None if trades is None else len(trades),
                     win=round(float(np.mean(np.array(trades) > 0)) * 100, 1) if trades else None,
                     avg=round(float(np.mean(trades)) * 100, 2) if trades else None)
+    with np.errstate(all="ignore"):
+        m = market(X)
+        tr, pulse = trend(X, m)
+        outs = dict(ma20=C < roll(C, 20), pulse=tr < pulse, zero=tr < 0)
     strategies = [summary("比較基準:全部股票平均", bench)]
     for name, score, every in S:
         by = {}
@@ -507,6 +554,11 @@ def analyse(X, uni, left):
             r["edge"], r["signals"] = signal_edge(score, X, t0, T, h)
             r["edge_test"], _ = signal_edge(score, X, split, T, h)
             by[str(h)] = {k: v for k, v in r.items() if k != "name"}
+        for key in EXITS:
+            r = summary(name, *simulate(score, X, t0, T, 1 if every == 1 else 5, MAX_HOLD, leave=outs[key]))
+            r["edge"], r["signals"] = leave_edge(score, X, t0, T, outs[key], m)
+            r["edge_test"], _ = leave_edge(score, X, split, T, outs[key], m)
+            by[key] = {k: v for k, v in r.items() if k != "name"}
         strategies.append(dict(name=name, **by[str(HOLD)], h={k: v for k, v in by.items() if k != str(HOLD)}))
     return dict(date=dates[-1], start=dates[t0], split=dates[split], stocks=len(X["codes"]), delisted=uni.get("delisted", 0), dropped=X["bad"],
                 left=left, used=used, factors=table, strategies=strategies, days=dates[t0 + 1:T][::step],
@@ -612,22 +664,6 @@ def exit_study(X):
             u.log(f"  {name}|{how}:{len(a)} 筆 勝率 {np.mean(a[:, 1] > 0):.0%} 平均 {a[:, 1].mean() * 100:.2f} 中位 {np.median(a[:, 1]) * 100:.2f} "
                   f"賺30%以上 {np.mean(a[:, 1] >= .3):.1%} 虧15%以上 {np.mean(a[:, 1] <= -.15):.1%} 抱 {a[:, 3].mean():.0f} 天 "
                   f"超額 {a[:, 2].mean() * 100:.2f} 驗收 {q[:, 2].mean() * 100 if len(q) else float('nan'):.2f}({len(q)} 筆) 各年 {ys}")
-
-
-def market(X):
-    """大盤代理:符合流動性條件的全部股票等權重平均,由 1 開始累積。"""
-    C, ok = X["C"], X["ok"]
-    with np.errstate(all="ignore"):
-        r = C[1:] / C[:-1] - 1
-        return np.cumprod(1 + np.r_[0, [np.nan_to_num(np.nanmean(np.where(ok[i], r[i], np.nan))) if ok[i].any() else 0 for i in range(len(r))]])
-
-
-def trend(X, m):
-    """多空趨勢線:個股 1、3、6 個月漲跌幅相加,減去大盤的同一個數字。主力脈動線:它的 20 日平均。"""
-    C, M = X["C"], m[:, None]
-    f = lambda a: sum(a / lag(a, n) - 1 for n in (20, 60, 120))
-    t = f(C) - f(M)
-    return t, roll(t, 20)
 
 
 def book_study(X, industry=None):
@@ -755,7 +791,8 @@ def main():
         except Exception as e:
             u.log("產業資料讀取失敗:", e)
             industry = {}
-        book_study(X, industry)
+        if os.environ.get("BOOK"):
+            book_study(X, industry)
         OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         for f in out["factors"]:
             u.log(f"{f['name']:<16} IC20 {f['ic20']} t {f['t20']} 驗收 {f['oos_ic']}")
