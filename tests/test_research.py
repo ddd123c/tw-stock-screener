@@ -62,4 +62,11 @@ q.launch = lambda X, **k: X["ok"] & (np.random.default_rng(2).random(X["C"].shap
 logs = []; q.u.log = lambda *a: logs.append(" ".join(map(str, a))); q.exit_study(X)
 assert len([l for l in logs if "超額" in l and "驗收" in l]) >= 9, logs
 print(logs[1]); print(logs[-1][:300])
+# 多空趨勢線:大盤自己的趨勢差是 0;公式和逐步計算相同
+mk = q.market(X); tt, pp = q.trend(X, mk); k = 500
+hand = sum(X["C"][k, 3] / X["C"][k - n, 3] - mk[k] / mk[k - n] for n in (20, 60, 120)); assert np.isclose(tt[k, 3], hand) and np.isclose(pp[k, 3], tt[k - 19:k + 1, 3].mean())
+# 同產業上限
+eq, tr = q.simulate(np.ones((60, 30)), dict(O=np.full((60, 30), 10.), C=np.full((60, 30), 10.), V=np.ones((60, 30))), 0, 60, 20, 20, np.array(["a"] * 15 + ["b"] * 15), 3); assert len(tr) == 12
+logs.clear(); q.book_study(X, {c: str(int(c) % 7) for c in X["codes"]}); assert len(logs) > 90, len(logs)
+print(*[l[:170] for l in logs if "多空趨勢差" in l or "上穿脈動線(" in l or "★第一根紅K|" in l][:12], sep="\n")
 print("研究程式全部通過", {x["name"]: x["all"]["cagr"] for x in out["strategies"]}, out["used"])

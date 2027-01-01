@@ -329,8 +329,8 @@ def tstat(x):
     return float(x.mean() / (x.std(ddof=1) / len(x) ** .5)) if len(x) > 5 and x.std() > 0 else None
 
 
-def simulate(score, X, t0, t1, every=1, hold=HOLD):
-    """score[t] 是第 t 天收盤後的分數(NaN = 不買),第 t+1 天開盤買進,持有 hold 個交易日後開盤賣出。"""
+def simulate(score, X, t0, t1, every=1, hold=HOLD, ind=None, cap=SLOTS):
+    """score[t] 是第 t 天收盤後的分數(NaN = 不買),第 t+1 天開盤買進,持有 hold 個交易日後開盤賣出。ind、cap:同一產業最多持有 cap 檔。"""
     O, C, V = X["O"], X["C"], X["V"]
     lastC = C.copy()
     for i in range(1, len(C)):
@@ -352,6 +352,8 @@ def simulate(score, X, t0, t1, every=1, hold=HOLD):
                 if np.isnan(s[n]) or len(pos) >= SLOTS or cash < value / SLOTS * .2:
                     break
                 if n in pos or np.isnan(O[t, n]) or V[t, n] == 0 or O[t, n] >= C[t - 1, n] * 1.095:   # 開盤漲停買不到
+                    continue
+                if ind is not None and ind[n] and sum(ind[k] == ind[n] for k in pos) >= cap:
                     continue
                 amt = min(cash, value / SLOTS)
                 pos[n] = (amt * (1 - BUY) / O[t, n], t + hold, amt)
@@ -612,6 +614,126 @@ def exit_study(X):
                   f"超額 {a[:, 2].mean() * 100:.2f} 驗收 {q[:, 2].mean() * 100 if len(q) else float('nan'):.2f}({len(q)} 筆) 各年 {ys}")
 
 
+def market(X):
+    """大盤代理:符合流動性條件的全部股票等權重平均,由 1 開始累積。"""
+    C, ok = X["C"], X["ok"]
+    with np.errstate(all="ignore"):
+        r = C[1:] / C[:-1] - 1
+        return np.cumprod(1 + np.r_[0, [np.nan_to_num(np.nanmean(np.where(ok[i], r[i], np.nan))) if ok[i].any() else 0 for i in range(len(r))]])
+
+
+def trend(X, m):
+    """多空趨勢線:個股 1、3、6 個月漲跌幅相加,減去大盤的同一個數字。主力脈動線:它的 20 日平均。"""
+    C, M = X["C"], m[:, None]
+    f = lambda a: sum(a / lag(a, n) - 1 for n in (20, 60, 120))
+    t = f(C) - f(M)
+    return t, roll(t, 20)
+
+
+def book_study(X, industry=None):
+    """把參考書裡可以量化的規則逐條驗證(只寫進執行紀錄)。industry:{代號: 產業}。"""
+    O, C, V, ok = X["O"], X["C"], X["V"], X["ok"]
+    T, N = C.shape
+    t0 = 240
+    split = t0 + int((T - t0) * .6)
+    with np.errstate(all="ignore"):
+        m = market(X)
+        t, p = trend(X, m)
+        m20, hi, ret = roll(C, 20), rmax(C, 240), C / lag(C, 1) - 1
+        vr = V / lag(roll(V, 20), 1)
+        vol = np.sqrt(np.maximum(roll(ret ** 2, 20) - roll(ret, 20) ** 2, 0))
+        none = np.zeros_like(ok)
+        yoy = X["YOY"] >= .2 if "YOY" in X else none
+        near = C >= .9 * hi
+        cross = ok & (t > 0) & (t > p) & (lag(t, 1) <= lag(p, 1))
+        zero = ok & (t > 0) & (lag(t, 1) <= 0) & (t > p)
+        star = launch(X) & yoy & near
+        high = ok & (C > lag(hi, 1)) & (vr >= 1.5)
+        growth = ok & yoy & near
+        both = roll(((X["F"] > 0) & (X["T"] > 0)).astype(float), 5) * 5 if "F" in X else np.zeros(C.shape)
+        inst = (roll(X["F"], 5) > 0) | (roll(X["T"], 5) > 0) if "F" in X else none
+        ind = np.array([(industry or {}).get(c, "") for c in X["codes"]])
+        im = np.full(C.shape, np.nan)                        # 產業動能:同產業股票多空趨勢差的平均
+        for g in sorted(set(ind) - {""}):
+            k = ind == g
+            if k.sum() >= 5:
+                im[:, k] = np.nanmean(np.where(ok[:, k], t[:, k], np.nan), 1)[:, None]
+        ir = np.array([rank_pct(np.where(ok[i], im[i], np.nan)) for i in range(T)])
+        mm = m / roll(m[:, None], 60)[:, 0]
+        bull = (mm > 1)[:, None]                             # 大盤在 60 日線上
+
+        # 一、因子
+        up, dn = np.maximum(ret, 0), np.maximum(-ret, 0)
+        rsi = roll(up, 14) / (roll(up, 14) + roll(dn, 14))
+        lo60 = -rmax(-C, 60)
+        F = {"多空趨勢差": t, "趨勢差 − 脈動線": t - p, "產業動能": im, "外資投信同買天數(5 日)": both, "RSI(14)": rsi,
+             "60 日區間位置": (C - lo60) / (rmax(C, 60) - lo60), "OBV 方向(20 日)": roll(np.sign(ret) * V, 20) / roll(V, 20), "離 60 日低點": C / lo60 - 1}
+        u.log("參考書因子 IC(10 日 / 20 日,括號為 t 值;挑選期、驗收期為 20 日):")
+        for name, f in F.items():
+            f = np.where(np.isfinite(f) & ok, f, np.nan)
+            a = ic_series(f, X, 10, list(range(t0, T - 11, 10)))
+            d = list(range(t0, T - 21, 20))
+            b = ic_series(f, X, 20, d)
+            e, l = np.array([x + 21 <= split for x in d]), np.array([x >= split for x in d])
+            q = lambda z: float(np.nanmean(z)) if np.isfinite(z).any() else float("nan")
+            u.log(f"  {name}:{q(a[:, 0]):.3f}({tstat(a[:, 0]) or 0:.1f}) / {q(b[:, 0]):.3f}({tstat(b[:, 0]) or 0:.1f}) 挑選 {q(b[e, 0]):.3f} 驗收 {q(b[l, 0]):.3f} 最高 20% 超額 {q(b[:, 1]) * 100:.2f}%")
+
+        # 二、進場 × 出場
+        r = O[1:] / O[:-1] - 1
+        mo = np.cumprod(1 + np.r_[0, [np.nan_to_num(np.nanmean(np.where(ok[i], r[i], np.nan))) if ok[i].any() else 0 for i in range(T - 1)]])
+        stop = np.clip(2 * vol, .03, .12)                    # 2 倍日波動,限制在 3%~12%
+        outs = {"固定10天": (10, None), "固定20天": (20, None), "跌破脈動線": (60, t < p), "跌破零軸": (60, t < 0), "跌破20日線": (60, C < m20),
+                "20天+波動停損": (20, "vol"), "20天+虧25%": (20, .25)}
+        conds = {"上穿脈動線(零軸上)": cross, "突破零軸": zero, "上穿脈動線+營收+近高點": cross & yoy & near, "上穿脈動線+營收+法人": cross & yoy & inst,
+                 "★第一根紅K": star, "★且趨勢差>0": star & (t > 0), "★且趨勢差>脈動線": star & (t > p), "★且產業前半": star & (ir >= .5), "★且產業後半": star & (ir < .5),
+                 "★且大盤60日線上": star & bull, "★且大盤60日線下": star & ~bull, "★且外資投信同買2天以上": star & (both >= 2),
+                 "創新高爆量": high, "創新高爆量且大盤60日線上": high & bull, "創新高爆量且大盤60日線下": high & ~bull, "創新高爆量且產業前半": high & (ir >= .5),
+                 "對照:隨機": ok & (np.random.default_rng(1).random(C.shape) < .015)}
+        u.log("進場 × 出場,每筆淨報酬與同期平均比較(%):")
+        for name, cond in conds.items():
+            for how, (cap, rule) in outs.items():
+                if how not in ("固定10天", "固定20天", "跌破脈動線") and not name.startswith(("★第一根", "上穿脈動線(", "創新高爆量", "對照")) or "且" in name and how not in ("固定10天", "固定20天"):
+                    continue
+                out = []
+                for a, n in zip(*np.nonzero(cond)):
+                    if a < t0 or a + 2 >= T or np.isnan(O[a + 1, n]) or V[a + 1, n] == 0 or O[a + 1, n] >= C[a, n] * 1.095 or rule is None and a + 1 + cap >= T:
+                        continue
+                    e, x = a + 1, min(a + 1 + cap, T - 1)
+                    if rule is not None:
+                        lim = None if isinstance(rule, np.ndarray) else O[e, n] * (1 - (stop[a, n] if rule == "vol" else rule))
+                        for k in range(e, x):
+                            if (C[k, n] < lim) if lim is not None else rule[k, n]:
+                                x = k + 1
+                                break
+                    px = O[x, n]
+                    if np.isnan(px):
+                        z = C[e:x, n]
+                        px = z[~np.isnan(z)][-1]
+                    g = px / O[e, n] * (1 - BUY) * (1 - SELL) - 1
+                    out.append((a, g, g - (mo[x] / mo[e] - 1), x - e))
+                if len(out) < 30:
+                    u.log(f"  {name}|{how}:只有 {len(out)} 筆")
+                    continue
+                z = np.array(out)
+                h = z[z[:, 0] >= split]
+                u.log(f"  {name}|{how}:{len(z)} 筆 勝率 {np.mean(z[:, 1] > 0):.0%} 平均 {z[:, 1].mean() * 100:.2f} 抱 {z[:, 3].mean():.0f} 天 虧15%以上 {np.mean(z[:, 1] <= -.15):.1%} 超額 {z[:, 2].mean() * 100:.2f} 驗收 {h[:, 2].mean() * 100 if len(h) else float('nan'):.2f}({len(h)})")
+
+        # 三、整個投資組合:最多 20 檔
+        S = dict(star=np.where(star, X["YOY"] if "YOY" in X else vr, np.nan), high=np.where(high, vr, np.nan), growth=np.where(growth, X["YOY"] if "YOY" in X else vr, np.nan),
+                 cross=np.where(cross, t, np.nan), crossg=np.where(cross & yoy & near, t, np.nan))
+        u.log("投資組合(最多 20 檔):全期 / 驗收期")
+        full = lambda w: np.broadcast_to(w, C.shape)
+        V2 = {"原版": (True, None), "大盤60日線下不買": (full(bull), None), "趨勢差>0": (t > 0, None), "趨勢差>脈動線": (t > p, None), "產業前半": (ir >= .5, None), "同產業最多 6 檔": (True, 6)}
+        for k, label in (("star", "★第一根紅K"), ("high", "創新高爆量"), ("growth", "營收成長近高點"), ("cross", "上穿脈動線"), ("crossg", "上穿脈動線+營收+近高點")):
+            for v, (mask, cap) in V2.items():
+                for h in (10, 20):
+                    every = h if k == "growth" else 1
+                    eq, tr = simulate(np.where(mask, S[k], np.nan), X, t0, T, every, h, ind if cap else None, cap or SLOTS)
+                    j = split - t0 - 1
+                    a, b = perf(eq), perf(eq[j:] / eq[j - 1])
+                    u.log(f"  {label}|{v}|{h}天:{a['cagr']}%/{a['mdd']}%/夏普{a['sharpe']} 驗收 {b['cagr']}%/{b['mdd']}%/{b['sharpe']} {len(tr)} 筆")
+
+
 def main():
     uni = universe()
     mark = R / "split_fix"
@@ -627,7 +749,13 @@ def main():
         X = build(uni["codes"], ready=[k for k in ("inst", "rev", "per") if left.get(k) == 0])
         out = analyse(X, uni, left)
         box_study(X)
-        exit_study(X)
+        try:
+            _, rows, _ = u.load_market()
+            industry = {c: v["industry"] for c, v in rows.items()}
+        except Exception as e:
+            u.log("產業資料讀取失敗:", e)
+            industry = {}
+        book_study(X, industry)
         OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         for f in out["factors"]:
             u.log(f"{f['name']:<16} IC20 {f['ic20']} t {f['t20']} 驗收 {f['oos_ic']}")
